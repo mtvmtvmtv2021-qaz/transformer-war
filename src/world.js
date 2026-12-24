@@ -149,17 +149,23 @@ cano=smoothstep(.62,.95,veg);
 #endif
 g=mix(g,vec3(.022,.048,.02)*(.35+1.7*ma.a*ma.a+ma.g*.5),cano*.9);
 // --- 岩肌と地層 ---
-float bw=vW.y+(ma.r-.5)*13.+(md.r-.5)*16.;
+float bw=vW.y+(ma.r-.5)*13.+(md.r-.5)*16.; vec2 bg=vec2(dFdx(bw),dFdy(bw));
 #if TQ<1
-vec4 bd=texture2D(nz,vec2(.31,bw*(1./150.))); float b2=bd.g;
+// 軽量画質: 岩肌が見える所だけ計算する
+vec3 alb=g; if(rk>.004){ vec4 bd=vec4(.5); if(strata>.02) bd=textureGrad(nz,vec2(.31,bw*(1./150.)),vec2(0.,bg.x/150.),vec2(0.,bg.y/150.)); float b2=bd.g;
+vec3 r=vR.rgb*(.42+.95*rt.b); r*=mix(1.,.5+.75*bd.a+.5*b2,strata); r=mix(r,r*vec3(1.35,1.2,1.05)+.03,strata*smoothstep(.55,.75,bd.r)); r=mix(r,r*vec3(.8,.66,.72),strata*smoothstep(.5,.3,bd.g));
+r*=mix(1.,.72+.5*ma.a,1.-strata);
+r=mix(r,vC.rgb*.95,snow*smoothstep(.45,.2,slope+(rt.b-.5)*.5)*.9);
+r=mix(r,g*.8,veg*.5*smoothstep(.55,.3,slope+(ma.r-.5)*.4));
+alb=mix(g,r,rk); }
 #else
-vec4 bd=vec4(.5); float b2=.5; vec2 bg=vec2(dFdx(bw),dFdy(bw)); if(strata>.02){ bd=textureGrad(nz,vec2(.31,bw*(1./150.)),vec2(0.,bg.x/150.),vec2(0.,bg.y/150.)); b2=textureGrad(nz,vec2(.77,bw*(1./38.)),vec2(0.,bg.x/38.),vec2(0.,bg.y/38.)).a; }
-#endif
+vec4 bd=vec4(.5); float b2=.5; if(strata>.02){ bd=textureGrad(nz,vec2(.31,bw*(1./150.)),vec2(0.,bg.x/150.),vec2(0.,bg.y/150.)); b2=textureGrad(nz,vec2(.77,bw*(1./38.)),vec2(0.,bg.x/38.),vec2(0.,bg.y/38.)).a; }
 vec3 r=vR.rgb*(.42+.95*rt.b); r*=mix(1.,.5+.75*bd.a+.5*b2,strata); r=mix(r,r*vec3(1.35,1.2,1.05)+.03,strata*smoothstep(.55,.75,bd.r)); r=mix(r,r*vec3(.8,.66,.72),strata*smoothstep(.5,.3,bd.g));
 r*=mix(1.,.72+.5*ma.a,1.-strata);
 r=mix(r,vC.rgb*.95,snow*smoothstep(.45,.2,slope+(rt.b-.5)*.5)*.9);
 r=mix(r,g*.8,veg*.5*smoothstep(.55,.3,slope+(ma.r-.5)*.4));
 vec3 alb=mix(g,r,rk);
+#endif
 // --- 舗装 ---
 if(paved>.01){ vec2 e=abs(fract(P*(1./8.))-.5), w=fwidth(P)*(1./8.)+.004; float ln=max(smoothstep(.5-w.x*1.6,.5,e.x),smoothstep(.5-w.y*1.6,.5,e.y))*(1.-smoothstep(200.,500.,dist)); vec2 id=floor(P*(1./8.)); float hh=fract(sin(dot(id,vec2(12.98,78.23)))*4375.5);
  vec3 pc=vC.rgb*(.82+.2*hh)*(.72+.5*ma.r)*(.85+.25*de.g); pc*=1.-.45*ln; pc*=1.-.35*smoothstep(.62,.85,ma.a); alb=mix(alb,pc,smoothstep(.3,.8,paved+(de.r-.5)*.4)*(1.-rk)); }
@@ -648,7 +654,7 @@ export class World {
   _attrs(g, n) { const A = (k, T, s, z) => g.setAttribute(k, new THREE.BufferAttribute(new T(n * s), s, z)); A('position', Float32Array, 3, false); A('aN', Int8Array, 4, true); A('aC', Uint8Array, 4, true); A('aR', Uint8Array, 4, true); A('aM', Uint8Array, 4, true); }
   _mesh(l) {
     const f = this.free[l].pop(); if (f) return f; const L = this.lodGeo[l], g = new THREE.BufferGeometry(); this._attrs(g, L.k * L.k); g.setIndex(L.index); g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 400);
-    const m = new THREE.Mesh(g, this.mat); m.receiveShadow = this.q.shadow > 0 && l < 2; m.matrixAutoUpdate = false; m.userData.l = l; return m;
+    const m = new THREE.Mesh(g, this.mat); m.receiveShadow = this.q.shadow > 0 && l < 2; m.renderOrder = .3; /* 建物と機体の後に描き、隠れる地面の計算を省く */ m.matrixAutoUpdate = false; m.userData.l = l; return m;
   }
   // 必要な格子点を時間内に少しずつ計算。終われば true
   _warm(e, end) {

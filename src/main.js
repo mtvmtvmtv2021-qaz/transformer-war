@@ -29,7 +29,7 @@ let timers = []; G.later = (s, fn) => { timers.push({ t: s, fn }); };
 function runTimers(dt) { if (!timers.length) return; const a = timers; timers = []; for (const e of a) { e.t -= dt; if (e.t <= 0) { try { e.fn(); } catch (x) { console.error(x); } } else timers.push(e); } }
 
 // ---- 描画 ----
-let playCam, builtQ = null, post, scale = 1, fpsA = 0, fpsN = 0, fpsBad = 0, fpsGood = 0, contextLost = false;
+let playCam, builtQ = null, post, scale = isCros ? .85 : 1, fpsA = 0, fpsN = 0, fpsBad = 0, fpsGood = 0, contextLost = false;
 function initRenderer() {
   const r = G.renderer = new THREE.WebGLRenderer({ canvas, antialias: G.q.aa, powerPreference: 'high-performance', stencil: false }); r.shadowMap.type = THREE.PCFShadowMap; r.info.autoReset = false; post = G.post = new Post(r);
   canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); contextLost = true; if (G.save) G.game.save('auto'); }); canvas.addEventListener('webglcontextrestored', () => { contextLost = false; location.reload(); }); addEventListener('resize', resize); resize();
@@ -64,7 +64,7 @@ let lastId = null, lastDef = null;
 // 発進演出の完了通知。基地の更新処理の途中で場面を替えるとカメラが基地側へ戻るため、更新が終わってから出撃する
 let launched = null;
 G.game = {
-  newGame(d) { G.save = newSave(d); G.diff = DIFF[d]; this.save('auto'); G.base.refreshMech(null); },
+  newGame(d, temp) { G.save = newSave(d); G.diff = DIFF[d]; if (!temp) this.save('auto'); G.base.refreshMech(null); },
   load(n) { const s = Saves.read(n); if (!s) return false; G.save = s; G.diff = DIFF[s.diff] || DIFF.normal; this.toBase(true); return true; },
   save(n) { if (!G.save) return false; G.save.tod = G.tod; const ok = Saves.write(n, G.save); return ok; },
   // missionId: 'm1'など / 'f_base'等の自由任務 / null=自由探索
@@ -91,7 +91,7 @@ function title() { toMode('title'); G.paused = false; G.audio.engine(false); G.a
 function shiftWorld() { const p = G.player.pos, dx = p.x > HALF ? -WORLD : p.x < -HALF ? WORLD : 0, dz = p.z > HALF ? -WORLD : p.z < -HALF ? WORLD : 0; if (!dx && !dz) return; for (const u of G.units) { u.pos.x += dx; u.pos.z += dz; if (u.home) { u.home.x += dx; u.home.z += dz; } if (u.ai && u.ai.path) for (const w of u.ai.path) { w[0] += dx; w[1] += dz; } if (u.ai) u.ai.wp = null; } if (G.mission && G.mission.c) G.mission.c = [G.mission.c[0] + dx, G.mission.c[1] + dz]; Combat.shift(dx, dz); G.fx.shift(dx, dz); shiftCam(dx, dz); shiftDrops(dx, dz); G.net && G.net.shift && G.net.shift(dx, dz); G.world.reset(); G.world.update(p, true); }
 let homeT = 0; function sim(dt) {
   G.dt = dt; G.time += dt; G.tod = (G.tod + dt / 1300) % 1; if (G.save) G.save.time += dt; runTimers(dt); if (G.mode !== 'play') return; const net = G.net && G.net.playing, slave = net && !G.net.isHost; updatePlayer(dt); for (const u of [...G.units]) { if (u === G.player || u.gone || u.dead) continue; if (!u.local || slave && u.team === 1) continue; Combat.tick(u, dt); aiUpdate(u, dt); } if (net) G.net.update(dt); if (G.mode !== 'play' || !G.player) return; Combat.update(dt); updateDrops(dt); if (G.mission) G.mission.update(dt); if (G.mode !== 'play') return; shiftWorld();
-  for (const u of G.units) { if (u.dead && u.hidden) { u.rig.root.visible = false; continue; } syncRig(u, dt); } const p = G.player; updateCamera(dt); if (!G.fpvOn && !p.dead) p.rig.root.visible = true; G.scene.updateMatrixWorld(); for (const u of G.units) if (!u.dead && !(u === p && G.fpvOn)) unitFx(u, dt); bT -= dt; if (bT <= 0) { bT = .5; bgm(); const o = POIS[0], d = Math.hypot(wrap(p.pos.x - o.x), wrap(p.pos.z - o.z)), n = d < 420 && !(G.mission && G.mission.def) && !net; if (n && !G.nearHome) G.hud.notice('基地上空 — Enterで帰投', 'good'); G.nearHome = n; }
+  for (const u of G.units) { if (u.dead && u.hidden) { u.rig.root.visible = false; continue; } syncRig(u, dt); } const p = G.player; updateCamera(dt); if (!G.fpvOn && !p.dead) p.rig.root.visible = true; G.scene.updateMatrixWorld(); for (const u of G.units) if (!u.dead && !(u === p && G.fpvOn)) unitFx(u, dt); bT -= dt; if (bT <= 0) { bT = .5; bgm(); const o = POIS[0], d = Math.hypot(wrap(p.pos.x - o.x), wrap(p.pos.z - o.z)), n = d < 420 && !(G.mission && G.mission.def) && !net; if (n && !G.nearHome) G.hud.notice('基地上空 — Eキーで帰投', 'good'); G.nearHome = n; }
   G.audio.engine(!p.dead, clamp(Math.abs(p.spd) / (p.form ? 60 : p.st.fly * 1.6), 0, 1), p.form, p.boosting);
 }
 // 表示部品の例外でゲーム全体を止めない(同じ種類の記録は3回まで)
@@ -100,10 +100,19 @@ let last = 0; function frame(now) {
   requestAnimationFrame(frame); const raw = (now - last) / 1000; last = now; if (contextLost || document.hidden) return; const dt = clamp(raw, .001, .07); G.frame++; pollPad(dt); let sd = dt * G.slow; if (G.slowT > 0) { G.slowT -= dt; sd = dt * .15; } render(G.paused ? 0 : sd, dt); autoRes(raw);
 }
 function render(sd, dt) {
-  G.renderer.info.reset(); if (G.mode === 'play') { if (sd > 0) sim(sd); if (!G.player) return; const f = G.player.pos; G.world.update(f); G.world.sky_(playCam, f); if (sd > 0) G.fx.end(sd); post.render(G.scene, playCam, dt); } else if (G.base) { sd = dt; runTimers(sd); G.dt = sd; G.time += sd; G.base.update(sd); if (launched) { const f = launched; launched = null; f(); return; } if (G.mode === 'play') return; post.render(G.base.scene, G.base.camera, dt); } safe('hud', () => G.hud.update(dt)); safe('ui', () => G.ui.update && G.ui.update(dt)); if (G.net && G.net.connected && !G.net.playing) G.net.update(dt);
+  G.renderer.info.reset(); if (G.mode === 'play') { if (sd > 0) sim(sd); if (!G.player) return; const f = G.player.pos; G.world.update(f); G.world.sky_(playCam, f); if (sd > 0) G.fx.end(sd); G.renderer.shadowMap.autoUpdate = G.q.shadow > 1500; if (G.frame & 1) G.renderer.shadowMap.needsUpdate = true; post.render(G.scene, playCam, dt); } else if (G.base) { sd = dt; runTimers(sd); G.dt = sd; G.time += sd; G.base.update(sd); if (launched) { const f = launched; launched = null; f(); return; } if (G.mode === 'play') return; G.renderer.shadowMap.autoUpdate = true; post.render(G.base.scene, G.base.camera, dt); } safe('hud', () => G.hud.update(dt)); safe('ui', () => G.ui.update && G.ui.update(dt)); if (G.net && G.net.connected && !G.net.playing) G.net.update(dt);
 }
 // 描画解像度の自動調整(FPS安定化)
-function autoRes(raw) { fpsA += raw; fpsN++; if (fpsA < 1) return; const f = G.fps = fpsN / fpsA; fpsA = fpsN = 0; if (!G.settings.autoRes || G.mode !== 'play' || G.paused) return; const lo = 31, hi = 55; if (f < lo) { fpsBad++; fpsGood = 0; if (fpsBad >= 2 && scale > .6) { scale = Math.max(.6, scale - .12); fpsBad = 0; resize(); } } else if (f > hi) { fpsGood++; fpsBad = 0; if (fpsGood >= 6 && scale < 1) { scale = Math.min(1, scale + .1); fpsGood = 0; resize(); } } else { fpsBad = fpsGood = 0; } }
+let trial = null, hold = 0, holdN = 0, slowS = 0, hinted = false;
+function autoRes(raw) {
+  if (raw > .4) return; fpsA += raw; fpsN++; if (fpsA < 1) return; const f = G.fps = fpsN / fpsA; fpsA = fpsN = 0; if (!G.settings.autoRes || G.mode !== 'play' || G.paused) { trial = null; fpsBad = fpsGood = 0; return; }
+  const set = v => { scale = v; fpsBad = fpsGood = 0; resize(); }, back = () => { set(trial.s); hold = Math.min(120, 20 << holdN); holdN = Math.min(holdN + 1, 3); trial = null; };
+  // 変更の結果を確かめる: 下げても速くならない(原因は解像度ではない)、上げたら遅くなった、のどちらでも元へ戻してしばらく触らない
+  if (trial && --trial.n <= 0) { if (trial.s > scale ? f < trial.f * 1.04 : f < 47) { back(); return; } if (trial.s > scale) holdN = 0; trial = null; } if (trial) return; if (hold > 0) hold--;
+  const lo = 47, hi = 56, floor = f < 32 ? .57 : .7;
+  if (f < lo) { fpsGood = 0; if (++fpsBad >= 2 && scale > floor + .01 && !hold) { trial = { s: scale, f, n: 2 }; set(Math.max(floor, scale - (f < 34 ? .15 : .1))); } } else if (f > hi) { fpsBad = 0; if (++fpsGood >= 6 && scale < 1 && !hold) { trial = { s: scale, f, n: 3 }; set(Math.min(1, scale + .1)); } } else fpsBad = fpsGood = 0;
+  slowS = f < 34 ? slowS + 1 : 0; if (slowS > 12 && !hinted && G.settings.quality !== 'low') { hinted = true; G.hud.notice('動作が重い時は「設定 → 画質」をLOWにすると軽くなります', 'info'); }
+}
 // ---- 入力 ----
 const GAMEKEYS = /^(Tab|Space|Arrow|Enter|Backspace|Escape|Shift|Key[A-Z]|Digit|F[1-9]$|Slash|Quote)/;
 addEventListener('keydown', e => {

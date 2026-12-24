@@ -299,7 +299,7 @@ export class HUD {
     this.t += dt; const ov = !!(G.ui && G.ui.isOpen); const cu = !!G.cut, fv = !!G.fpvOn; if (cu !== this.cu) { this.cu = cu; this.root.classList.toggle('cut', cu); } if (fv !== this.fv) { this.fv = fv; this.root.classList.toggle('fpv', fv); } if (ov !== this.ov) { this.ov = ov; this.root.classList.toggle('under', ov); } this._radio(dt); if (G.q && G.q.name !== this.qn) this.resize(); if (!this.shown) return; const P = G.player; if (!P) return;
     if (P.form !== this.form && P.form < 3) { this.form = P.form; this.col = COL.form[P.form]; this.el.combat.dataset.f = P.form; this.root.style.setProperty('--c', this.col); this.tick = 0; this.tile.n = 0; }
     this.tick -= dt; if (this.tick <= 0) { this.tick = .125; this._slow(P); if (this.mapOpen) this._mapDraw(); }
-    this._fast(P, dt); this.fr++; this.acc = (this.acc || 0) + dt; if (this.qn === 'LOW' && this.fr % 2) return; const d = this.acc; this.acc = 0; if (!this.mapOpen) this._draw(P, d);
+    this._fast(P, dt); this.fr++; this.acc = (this.acc || 0) + dt; if (this.qn === 'LOW' && this.fr % (G.fps < 38 ? 3 : 2)) return; const d = this.acc; this.acc = 0; if (!this.mapOpen) this._draw(P, d);
   }
   _fast(P) { // 滑らかさが要る計器だけ
     const w = P.weapons[P.wi], rows = this.wr; for (let i = 0; i < 5; i++) { const s = P.weapons[i], r = rows[i]; if (!s) continue; this.set(r.bar, 'sx', (s.rel > 0 ? clamp(1 - s.rel / Math.max(.05, s.d.rel), 0, 1) : s.d.kind === 'melee' ? clamp(1 - s.cd * s.d.rps, 0, 1) : s.ammo / s.d.mag).toFixed(2)); }
