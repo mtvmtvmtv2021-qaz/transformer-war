@@ -1,0 +1,12 @@
+{
+  "name": "transformer-war",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TRANSFORMER WAR - THE BATTLE FOR THE PLANET",
+  "scripts": {
+    "start": "node server/server.js",
+    "build": "node build.mjs",
+    "test": "node server/test.mjs"
+  }
+}
