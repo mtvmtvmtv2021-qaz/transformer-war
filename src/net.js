@@ -8,6 +8,7 @@ import { MechRig, VehRig, EMPIRE, EMPIRE_AIR, EMPIRE_HEAVY, EMPIRE_ACE } from '.
 import { makeUnit, removeUnit, spawnEnemy, spawnBoss, setForm, breakPart, restorePart, breakWeak, apply, kill, wstate, center, topY, PARTS_HP } from './units.js';
 import { Combat, unitById } from './combat.js';
 import { mech, mkMech, stats, rigCfg } from './save.js';
+import { openRoom, enterRoom, newCode, QUICK, supported } from './p2p.js';
 
 export const PID = 1e6;                         // プレイヤー機のユニットid = PID + 接続番号(main.js と共通)
 const PROTO = 1, CONNECT_MS = 3000, DEAD_MS = 9000, PING_MS = 2000;
@@ -23,7 +24,7 @@ const wpBits = u => { let b = 0; if (u.wp) for (const w of u.wp) b |= (w.broken 
 const _c = V();
 
 // ---------------------------------------------------------------- アドレス
-const page = () => (typeof location === 'object' ? location : { protocol: 'file:', host: '', hostname: '' }), LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/;
+const page = () => (typeof location === 'object' ? location : { protocol: 'file:', host: '', hostname: '' }), PUBLIC = 'https://mtvmtvmtv2021-qaz.github.io/transformer-war/', LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/;
 export function defaultServer() { const l = page(); return /^http/.test(l.protocol) && l.host ? (l.protocol === 'https:' ? 'wss://' : 'ws://') + l.host : 'ws://localhost:8080'; }
 // 「192.168.0.5」「http://…」「wss://…」など、どの書き方でもWebSocketのURLに直す
 export function serverURL(s) {
@@ -115,6 +116,28 @@ export class Net {
   get me() { return this.room ? this.room.players.find(p => p.id === this.id) || null : null; }
   count() { return this.room ? this.room.players.length : 1; }
 
+  // ---- かんたん接続(サーバー不要・P2P)。成否を boolean で返し、理由は err に入る ----
+  _step(m) { this.step = m; this._changed(); }
+  async _p2p(f) {
+    if (this.connecting) return false; this.disconnect(); this.err = ''; this.name = (G.settings && G.settings.name) || 'ACE'; if (!supported()) { this._error('このブラウザは直接接続に対応していません。'); return false; } this.connecting = true; const seq = this.seq = (this.seq || 0) + 1; let ok = false, err = '';
+    try { ok = await f(seq); } catch (e) { err = e.message; } if (seq !== this.seq) return false; this.connecting = false; this.step = ''; if (!ok) { err = err || this.err || '接続できませんでした。'; this.disconnect(); this.err = err; } this._changed(); return ok;
+  }
+  async _adopt(ws, seq) { if (seq !== this.seq) { ws.close(); throw new Error('中断しました。'); } await this._shake(ws, 'p2p', 6000, seq); this.p2p = true; }
+  async _host(code, mode, priv, seq) { const ws = await openRoom(code, mode, priv); await this._adopt(ws, seq); return this.create(mode, priv); }
+  async _enter(code, seq, ms) { const ws = await enterRoom(code, ms); await this._adopt(ws, seq); return this.join(code); }
+  // 部屋を作る(招待コードの友だちだけが入れる)
+  hostRoom(mode = 'coop') { return this._p2p(async seq => { this._step('部屋を準備しています…'); for (let i = 0; ; i++) try { return await this._host(newCode(), mode, true, seq); } catch (e) { if (e.code !== 'taken' || i > 3) throw e; } }); }
+  // 招待コードの部屋に入る
+  enterRoom(code) { code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); if (code.length !== 5) { this._error('招待コードは5文字です。'); return Promise.resolve(false); } return this._p2p(seq => { this._step('部屋を探しています…'); return this._enter(code, seq); }); }
+  // すぐに遊ぶ: 空いている部屋に入る。なければ自分が部屋を開いて待つ
+  quick(mode = 'coop') {
+    return this._p2p(async seq => {
+      this._step('空いている部屋を探しています…'); let last; for (const c of QUICK[mode] || QUICK.coop) { if (seq !== this.seq) return false; try { return await this._host(c, mode, false, seq); } catch (e) { last = e; if (e.code !== 'taken') throw e; } try { if (await this._enter(c, seq, 8000)) return true; } catch (e) { last = e; } const w = this.ws; this.ws = null; this.connected = this.p2p = false; if (w) { w.onclose = null; w.close(); } this.err = ''; }
+      throw new Error('いまは部屋がいっぱいか、つながりにくい状態です。少し待ってからもう一度試してください。' + (last && last.code === 'p2p' ? '(この回線では直接つながらない可能性があります)' : ''));
+    });
+  }
+  inviteURL() { const l = page(); return (/^https?:$/.test(l.protocol) && !LOCAL.test(l.hostname) ? l.origin + l.pathname : PUBLIC) + '#room=' + (this.room ? this.room.code : ''); }
+
   // ---- 接続 ----
   async connect(url = G.settings && G.settings.server, name = G.settings && G.settings.name) {
     this.err = ''; let list; try { const u = serverURL(url), d = defaultServer(); list = [u]; if (d !== u && LOCAL.test(new URL(u).hostname) && !LOCAL.test(page().hostname) && /^http/.test(page().protocol)) list.push(d); } catch (e) { this._error(e.message); throw e; }
@@ -123,13 +146,18 @@ export class Net {
   }
   _open(u, ms, seq) {
     return new Promise((ok, ng) => {
-      if (page().protocol === 'https:' && u.startsWith('ws:') && !LOCAL.test(new URL(u).hostname)) return ng(new Error('https のページからは wss:// のサーバーにしか接続できません。ゲームサーバーのアドレスを直接ブラウザで開いてください。')); let ws, done = false; try { ws = new WebSocket(u); } catch { return ng(new Error('このアドレスには接続できません。')); }
-      const fail = m => { if (done) return; done = true; clearTimeout(tm); ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch { } ng(new Error(m)); }, tm = setTimeout(() => fail('サーバーが応答しません。アドレスと、同じWi-Fiに接続しているかを確認してください。'), ms), refused = () => fail(navigator.onLine === false && !LOCAL.test(new URL(u).hostname) ? 'ネットワークに接続されていません。' : 'サーバーに接続できません。サーバーが起動しているか、アドレスを確認してください。');
-      ws.onerror = ws.onclose = refused; ws.onopen = () => ws.send(JSON.stringify({ t: 'hello', name: this.name, v: PROTO }));
-      ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } if (m.t === 'err') return fail(m.m); if (m.t !== 'welcome') return; if (seq !== this.seq) return fail('中断しました。'); done = true; clearTimeout(tm); this.ws = ws; this.url = u; this.id = m.id; this.connected = true; this.rxT = this.tickT = now(); this.pingT = 0; ws.onmessage = e => this._recv(e.data); ws.onerror = null; ws.onclose = () => { if (this.ws === ws) this._lost('サーバーとの接続が切れました。'); }; this._timer(); this.sendCfg(); this.list(); ok(); };
+      if (page().protocol === 'https:' && u.startsWith('ws:') && !LOCAL.test(new URL(u).hostname)) return ng(new Error('https のページからは wss:// のサーバーにしか接続できません。ゲームサーバーのアドレスを直接ブラウザで開いてください。')); let ws; try { ws = new WebSocket(u); } catch { return ng(new Error('このアドレスには接続できません。')); } this._shake(ws, u, ms, seq).then(ok, ng);
     });
   }
-  disconnect() { this.seq = (this.seq || 0) + 1; const w = this.ws; this.ws = null; if (w) { w.onclose = w.onmessage = null; try { w.close(1000); } catch { } } const p = this.playing; this.connected = this.connecting = this.playing = false; this.room = null; this.rooms = []; this.ping = 0; this._settle(false); this._timer(); this._clear(p); this._changed(); }
+  // hello → welcome の確認。WebSocketでもP2Pの通信路でも同じ
+  _shake(ws, u, ms, seq) {
+    return new Promise((ok, ng) => {
+      const direct = u === 'p2p'; let done = false; const fail = m => { if (done) return; done = true; clearTimeout(tm); ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch { } ng(new Error(m)); }, tm = setTimeout(() => fail(direct ? '相手が応答しません。もう一度試してください。' : 'サーバーが応答しません。アドレスと、同じWi-Fiに接続しているかを確認してください。'), ms), refused = () => fail(direct ? '相手との接続が切れました。' : navigator.onLine === false && !LOCAL.test(new URL(u).hostname) ? 'ネットワークに接続されていません。' : 'サーバーに接続できません。サーバーが起動しているか、アドレスを確認してください。');
+      ws.onerror = ws.onclose = refused; const hi = () => ws.send(JSON.stringify({ t: 'hello', name: this.name, v: PROTO })); if (!direct) ws.onopen = hi;
+      ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } if (m.t === 'err') return fail(m.m); if (m.t !== 'welcome') return; if (seq !== this.seq) return fail('中断しました。'); done = true; clearTimeout(tm); this.ws = ws; this.url = u; this.id = m.id; this.connected = true; this.rxT = this.tickT = now(); this.pingT = 0; ws.onmessage = e => this._recv(e.data); ws.onerror = null; ws.onclose = () => { if (this.ws === ws) this._lost(direct ? 'ホストとの接続が切れました。' : 'サーバーとの接続が切れました。'); }; this._timer(); this.sendCfg(); this.list(); ok(); }; if (direct) hi();
+    });
+  }
+  disconnect() { this.seq = (this.seq || 0) + 1; const w = this.ws; this.ws = null; if (w) { w.onclose = w.onmessage = null; try { w.close(1000); } catch { } } const p = this.playing; this.connected = this.connecting = this.playing = this.p2p = false; this.step = ''; this.room = null; this.rooms = []; this.ping = 0; this._settle(false); this._timer(); this._clear(p); this._changed(); }
   _lost(m) { const was = this.playing || this.room; m = this.byeMsg || m; this.byeMsg = ''; this.disconnect(); this.err = m; if (was || this.byeMsg) this._closed(m); this._changed(); }
   _closed(m) { try { G.game && G.game.netClosed && G.game.netClosed(m); } catch (e) { console.error(e); } }
   _send(o) { const w = this.ws; if (!w || w.readyState !== 1) return false; const s = JSON.stringify(o); this.tx += s.length; w.send(s); return true; }
@@ -144,7 +172,7 @@ export class Net {
   team(v) { this.err = ''; this._send({ t: 'team', v: v ? 1 : 0 }); }
   setMission(id, diff) { this._send({ t: 'set', mission: id, diff }); }
   start() { this.err = ''; this.sendCfg(); this._send({ t: 'start' }); }
-  leave() { this._send({ t: 'leave' }); const p = this.playing; this.room = null; this.playing = false; this._timer(); this._clear(p); this._changed(); this.list(); }
+  leave() { this._send({ t: 'leave' }); if (this.p2p) return this.disconnect(); const p = this.playing; this.room = null; this.playing = false; this._timer(); this._clear(p); this._changed(); this.list(); }
   chat(m) { this._send({ t: 'chat', m }); }
   sendCfg() { const m = myMech(); if (!m || !this.connected) return; const s = JSON.stringify(m); if (s === this.cfgS && this.cfgWs === this.ws) return; this.cfgS = s; this.cfgWs = this.ws; this._send({ t: 'cfg', cfg: m }); }
 
@@ -158,7 +186,7 @@ export class Net {
   }
   _tick() {
     if (!this.connected) return; const t = now(); if (t - this.tickT > 3000) this.rxT = t; this.tickT = t; // 端末のスリープ明けは切断と見なさず、pingで確かめる
-    if (t - this.rxT > DEAD_MS) return this._lost('サーバーからの応答が途絶えました。'); if (t - this.pingT > PING_MS) { this.pingT = t; this._send({ t: 'ping', c: int(t) }); if (this.room && !this.playing) this.sendCfg(); }
+    if (t - this.rxT > DEAD_MS) return this._lost(this.p2p ? 'ホストからの応答が途絶えました。' : 'サーバーからの応答が途絶えました。'); if (t - this.pingT > PING_MS) { this.pingT = t; this._send({ t: 'ping', c: int(t) }); if (this.room && !this.playing) this.sendCfg(); }
     if (!this.playing || t - this.upT < 250 || !G.game || !G.game.bgTick) { this.bgT = t; return; } // upT は画面更新(rAF)経由の最終時刻
     let left = Math.min(.5, (t - this.bgT) / 1000); this.bgT = t; this.bg = true; try { while (left > .004 && this.playing) { const dt = Math.min(.1, left); left -= dt; G.game.bgTick(dt); } } catch (e) { console.error(e); } finally { this.bg = false; }
   }
@@ -305,7 +333,7 @@ export class Net {
   // ---- クラウドセーブ(成功: true / セーブデータ。失敗: 日本語メッセージの Error) ----
   newKey() { const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', r = crypto.getRandomValues(new Uint8Array(16)); let s = 'TW'; for (let i = 0; i < 16; i++) s += (i % 4 ? '' : '-') + A[r[i] & 31]; return s; }
   async _api(path, body) {
-    const key = body.key = String(body.key || '').trim().toUpperCase(); if (!/^[A-Z0-9-]{12,40}$/.test(key)) throw new Error('セーブキーは英数字とハイフンで12文字以上です。'); const u = (this.connected ? this.url : serverURL(G.settings && G.settings.server)).replace(/^ws/, 'http'), ac = new AbortController(), tm = setTimeout(() => ac.abort(), 6000); let r, o;
+    const key = body.key = String(body.key || '').trim().toUpperCase(); if (!/^[A-Z0-9-]{12,40}$/.test(key)) throw new Error('セーブキーは英数字とハイフンで12文字以上です。'); const u = (this.connected && !this.p2p ? this.url : serverURL(G.settings && G.settings.server)).replace(/^ws/, 'http'), ac = new AbortController(), tm = setTimeout(() => ac.abort(), 6000); let r, o;
     try { r = await fetch(u + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal }); o = await r.json(); } catch { throw new Error(ac.signal.aborted ? 'サーバーが応答しません。' : 'サーバーに接続できません。アドレスとサーバーの起動を確認してください。'); } finally { clearTimeout(tm); } if (!r.ok || !o.ok) throw new Error(o.m || 'サーバーが処理できませんでした。'); return o;
   }
   async cloudSave(key, data) { await this._api('/api/save', { key, data }); return true; }

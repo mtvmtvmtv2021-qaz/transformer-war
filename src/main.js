@@ -140,8 +140,10 @@ addEventListener('keyup', e => { Input.release(e.code); }); addEventListener('bl
 setInterval(() => { if (G.save && (G.mode === 'play' && !G.paused || G.mode === 'base')) G.game.save('auto'); }, 60000);
 // ---- 起動 ----
 window.TW = { G, THREE, Combat, V, Input, spawnEnemy, spawnBoss, initAI, setForm, kill, hurt, enterPlay, Mission, MMAP, Roam, sim, render, respawn, makeUnit, resetCam, quality(q) { G.settings.quality = q; G.game.applySettings(); }, step(dt = 1 / 30, n = 1) { for (let i = 0; i < n; i++) { G.frame++; render(dt, dt); } }, noBlur: false };
+// 招待リンク(#room=ABCDE)で開いたら、そのまま部屋に入る
+function invited() { const m = /^#room=([a-z0-9]{5})$/i.exec(location.hash); if (!m || G.mode === 'play' || G.net.room) return; try { history.replaceState(null, '', location.pathname + location.search); } catch { } G.ui.online(m[1].toUpperCase()); }
 async function boot() {
-  try { initRenderer(); G.audio = new Audio(); G.hud = new HUD(); G.ui = new UI(); G.net = new Net(); await new Promise(r => setTimeout(r, 30)); buildScene(); await new Promise(r => setTimeout(r)); buildBase(); G.game.applySettings(); title(); $('#boot').remove(); requestAnimationFrame(t => { last = t; frame(t); }); }
+  try { initRenderer(); G.audio = new Audio(); G.hud = new HUD(); G.ui = new UI(); G.net = new Net(); await new Promise(r => setTimeout(r, 30)); buildScene(); await new Promise(r => setTimeout(r)); buildBase(); G.game.applySettings(); title(); $('#boot').remove(); requestAnimationFrame(t => { last = t; frame(t); }); invited(); addEventListener('hashchange', invited); }
   catch (e) { console.error(e); const b = $('#boot'); if (b) { b.className = 'err'; b.innerHTML = '<b>起動できませんでした</b><span></span>'; b.querySelector('span').textContent = /WebGL/i.test(String(e)) ? 'このブラウザではWebGLが利用できません。Chromeの設定で「グラフィック アクセラレーション」を有効にしてください。' : String(e.message || e); } }
 }
 boot();

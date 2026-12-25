@@ -137,3 +137,4 @@ kbd{display:inline-block;min-width:1.35rem;padding:0 .35rem;font:700 .6875rem/1.
 /* フォーカスは常に最優先: 明るい面+橙の側線 */
 .it.fo{background:var(--tx);color:var(--ink);box-shadow:-4px 0 0 var(--ac)}.it.fo small,.opt.fo .lb small,.key.fo span,.it.fo em,.it.fo .no,.it.fo>i,.it.fo em.on,.it.fo em.ok,.it.fo em.lk{color:#475357}.it.fo .cr{color:#6d5209}.it.fo b,.it.fo.un b{color:var(--ink)}.it.fo .ico-wpn{color:var(--ink)}
 @media (prefers-reduced-motion:reduce){#ui *,.h-banner *{animation-duration:.01s!important;animation-delay:0s!important}}
+.row.go:not(.fo) small,.btn.go:not(.fo) small{color:#ffe6da}

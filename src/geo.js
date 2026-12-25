@@ -259,7 +259,10 @@ export function rigMaterial(map, det) {
         #ifdef RIG_FINE
         { // 近くで見ると分かる細かいパネル線・雨だれ・塗装むら。大きな面をおもちゃに見せない
           vec4 t2 = texture2D(uDet, vD * 2.17 + .21); float s1 = texture2D(uDet, vec2(vD.x * 1.35, vD.y * .11) + .13).b, big = texture2D(uDet, vD * .21 + .53).g;
-          bc *= mix(1., .56 + .44 * t2.r, pnt * .75); bc *= 1. + (big - .5) * .34 * pnt; bc = mix(bc, bc * vec3(.60, .55, .50), smoothstep(.5, .82, s1) * .5 * pnt * uWear * (1. - metal * .5)); twGl *= mix(1., .62 + .6 * t2.b, pnt); }
+          bc *= mix(1., .56 + .44 * t2.r, pnt * .75); bc *= 1. + (big - .5) * .34 * pnt; bc = mix(bc, bc * vec3(.60, .55, .50), smoothstep(.5, .82, s1) * .5 * pnt * uWear * (1. - metal * .5)); twGl *= mix(1., .62 + .6 * t2.b, pnt);
+          vec2 pg = vD * vec2(2.6, 3.4); pg.x += step(1., mod(floor(pg.y), 2.)) * .5; vec2 pi = floor(pg), pf = abs(fract(pg) - .5), pw = fwidth(pg) + .012; float ph = fract(sin(dot(pi, vec2(41.3, 289.1))) * 4375.5), pk = clamp(.2 / max(pw.x, pw.y) - .6, 0., 1.) * pnt;
+          float sm = max(smoothstep(.5 - pw.x, .5, pf.x), smoothstep(.5 - pw.y, .5, pf.y)); bc *= 1. + (ph - .5) * .2 * pk; twGl *= 1. + (fract(ph * 7.7) - .5) * .6 * pk; bc *= 1. - sm * .42 * pk; // 外板1枚ごとの差と継ぎ目
+          float wr = smoothstep(.075, .01, e) * smoothstep(.60, .74, t2.b * .6 + td.b * .4) * uWear * pnt * pk; bc = mix(bc, vec3(.44, .45, .47) * (.7 + .5 * t2.r), wr * .5); twGl = mix(twGl, .72, wr); }
         #endif
         { float ly = dot(bc, vec3(.3, .59, .11)); bc = mix(vec3(ly), bc, mix(1., .87, pnt)); }
         float chip = ed * smoothstep(.5, .76, td.b) * uWear; bc = mix(bc, bc * 1.28 + .02, ed * .7); bc = mix(bc, vec3(.5, .52, .55), chip * .55); twGl = mix(twGl, .7, chip);
@@ -289,5 +292,5 @@ export function rigMaterial(map, det) {
       }
       #include <opaque_fragment>`);
   };
-  if (G.q && G.q.name !== 'LOW') m.defines = { RIG_FINE: 1 }; m.customProgramCacheKey = () => 'twrig5' + (m.defines ? 'f' : ''); return m;
+  if (G.q && G.q.name !== 'LOW') m.defines = { RIG_FINE: 1 }; m.customProgramCacheKey = () => 'twrig6' + (m.defines ? 'f' : ''); return m;
 }
