@@ -1,12 +1,15 @@
 // 惑星: 周回する地形・チャンクLOD・遠景・バイオーム・施設・空と時間変化
 import * as THREE from 'three';
 import { G, WORLD, HALF, wrap, clamp, lerp, smooth, rng, TAU } from './core.js';
-import { SEEDS, POIS, BIOMES } from './data.js';
+import { BIOMES } from './data.js';
+import { PLMAP, LANDS } from './planets.js';
 import { RC, TW_DECL, TW_FOG, TW_HM } from './post.js';
 const CH = 512, NC = WORLD / CH, SEG = 32, CELL = CH / SEG, NG = NC * SEG, FS = 128, NF = WORLD / FS, HMN = 64;
 
 // ===== ノイズ =====
-const hash = (ix, iz, s) => { let h = Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(s, 982451653) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 2147483648 - 1; };
+// いまの惑星。use() で切り替える(NS=地形の種, SL=地域の配置, PO=施設, AB=使う地域の番号)
+let NS = 0, PL = null, SL = [], PO = [], AB = [], volcanoSeed = null, craterSeed = null;
+const hash = (ix, iz, s) => { let h = Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(s + NS, 982451653) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 2147483648 - 1; };
 function vn(x, z, cell, s) { const n = WORLD / cell; x = x / cell + n * 4; z = z / cell + n * 4; const ix = Math.floor(x), iz = Math.floor(z); let fx = x - ix, fz = z - iz; fx = fx * fx * (3 - 2 * fx); fz = fz * fz * (3 - 2 * fz); const a = ix % n, b = (ix + 1) % n, c = iz % n, d = (iz + 1) % n; const p = hash(a, c, s), q = hash(b, c, s), r = hash(a, d, s), t = hash(b, d, s); return p + (q - p) * fx + (r - p) * fz + (p - q - r + t) * fx * fz; }
 const fbm = (x, z, c, s) => vn(x, z, c, s) * .55 + vn(x, z, c / 2, s + 1) * .28 + vn(x, z, c / 4, s + 2) * .17;
 const rdg = (x, z, c, s) => { const v = 1 - Math.abs(vn(x, z, c, s)); return v * v; };
@@ -14,30 +17,36 @@ const rdg = (x, z, c, s) => { const v = 1 - Math.abs(vn(x, z, c, s)); return v *
 function pits(x, z, cell, s, dens) { const n = WORLD / cell, X = x / cell + n * 4, Z = z / cell + n * 4, ix = Math.floor(X) % n, iz = Math.floor(Z) % n; if (hash(ix, iz, s) > dens) return 0; const cx = .5 + hash(ix, iz, s + 1) * .18, cz = .5 + hash(ix, iz, s + 2) * .18, r = .16 + (hash(ix, iz, s + 3) + 1) * .06, q = Math.hypot(X - Math.floor(X) - cx, Z - Math.floor(Z) - cz) / r; if (q > 1.8) return 0; const e = (q - 1) / .28; return (q < 1 ? -(1 - q * q) * r * .42 : 0) * cell + Math.exp(-e * e) * r * cell * .16; }
 
 // ===== バイオームの設計色 =====
-const BK = Object.keys(BIOMES), BI = Object.fromEntries(BK.map((k, i) => [k, i]));
+const LK = Object.keys(LANDS), BK = [...Object.keys(BIOMES), ...LK], BI = Object.fromEntries(BK.map((k, i) => [k, i]));
 const lin = h => { const c = new THREE.Color(h); return [c.r * 255, c.g * 255, c.b * 255]; };
 //            地表A(暗/湿)  地表B(明/乾)  岩肌
 const COLS = { plain: ['#55652f', '#8f8c50', '#77705f'], forest: ['#2b3a22', '#4c5732', '#5a574b'], desert: ['#c79a6a', '#e3c295', '#a9694a'], snow: ['#dbe7f3', '#ffffff', '#565d69'], volcano: ['#2a2526', '#453733', '#262123'], crater: ['#7d7590', '#aaa0b4', '#63587c'], canyon: ['#b98058', '#d3a67c', '#a9613f'], city: ['#4a5058', '#656c74', '#3c4148'], waste: ['#463d35', '#6b5c49', '#3a3230'] };
+for (const k of LK) COLS[k] = LANDS[k][2];
 const CL = BK.map(k => COLS[k].map(lin));
 //               水面高  植生  地層  雪  砂(+)/舗装(-)
 const MATS = { plain: [13, .5, .1, 0, 0], forest: [26, 1, .1, 0, 0], desert: [-90, 0, .85, 0, 1], snow: [78, 0, .15, 1, 0], volcano: [-90, 0, .2, 0, 0], crater: [-200, 0, .5, 0, .35], canyon: [17, .06, 1, 0, .6], city: [-90, .05, 0, 0, -.75], waste: [-90, .05, .35, 0, .1] };
-const ML = BK.map(k => MATS[k]);
+for (const k of LK) MATS[k] = LANDS[k][3];
+const SH = BK.map(k => LANDS[k] ? LANDS[k][1] : k), ML = BK.map(k => MATS[k]);
 // 空気: [霞の色, 混合率, 密度倍率, 太陽散乱倍率]
 const AIR = { plain: ['#cfe3ef', .15, 1, 1], forest: ['#a9c8b4', .4, 1.5, 1.05], desert: ['#f0c78c', .5, 1.15, 1.35], snow: ['#dcebfa', .4, 1.2, .9], volcano: ['#5a2f28', .62, 1.9, 1.3], crater: ['#a493d6', .5, .95, 1], canyon: ['#eab58a', .42, .95, 1.3], city: ['#8a86a0', .45, 1.5, 1], waste: ['#7d6a58', .55, 1.8, 1.2] };
+for (const k of LK) AIR[k] = LANDS[k][4];
 const AL = BK.map(k => ({ c: new THREE.Color(AIR[k][0]), m: AIR[k][1], d: AIR[k][2], s: AIR[k][3] }));
 
-const W = new Float64Array(BK.length), D = new Float64Array(SEEDS.length);
+const W = new Float64Array(BK.length), D = new Float64Array(32);
 let domB = 0, mLava = 0, mWet = 0;
 function weights(x, z) {
   const wx = x + vn(x, z, 1024, 71) * 420, wz = z + vn(x, z, 1024, 72) * 420; let dm = 1e9; W.fill(0);
-  for (let i = 0; i < SEEDS.length; i++) { const s = SEEDS[i], dx = wrap(wx - s[1]), dz = wrap(wz - s[2]), d = Math.sqrt(dx * dx + dz * dz); D[i] = d; if (d < dm) { dm = d; domB = BI[s[0]]; } }
-  let t = 0; for (let i = 0; i < SEEDS.length; i++) { const e = (D[i] - dm) / 420; if (e < 5) { const w = Math.exp(-e); W[BI[SEEDS[i][0]]] += w; t += w; } } for (let i = 0; i < W.length; i++) W[i] /= t;
+  for (let i = 0; i < SL.length; i++) { const s = SL[i], dx = wrap(wx - s[1]), dz = wrap(wz - s[2]), d = Math.sqrt(dx * dx + dz * dz); D[i] = d; if (d < dm) { dm = d; domB = s[3]; } }
+  let t = 0; for (let i = 0; i < SL.length; i++) { const e = (D[i] - dm) / 420; if (e < 5) { const w = Math.exp(-e); W[SL[i][3]] += w; t += w; } } for (let i = 0; i < AB.length; i++) W[AB[i]] /= t;
 }
-const volcanoSeed = SEEDS.find(s => s[0] === 'volcano'), craterSeed = SEEDS.find(s => s[0] === 'crater');
+function use(id) {
+  PL = PLMAP[id] || PLMAP.verda; NS = PL.ns || 0; SL = PL.seeds.map(s => [s[0], s[1], s[2], BI[s[0]]]); PO = PL.pois; AB = [...new Set(SL.map(s => s[3]))]; const f = (...k) => SL.find(s => k.includes(SH[s[3]])) || SL[0]; volcanoSeed = f('volcano', 'cone'); craterSeed = f('crater');
+  if (!PO[0].h) for (const p of PO) { const h = rawH(p.x, p.z); p.h = Math.max(12, h, NS ? mWet + 9 : 0, PL.heat ? 40 : 0); } return PL;
+}
 // 蛇行する川: 0=川の中心
 const river = (x, z, s) => Math.abs(vn(x + vn(x, z, 512, s + 1) * 130, z + vn(x, z, 512, s + 2) * 130, 2048, s));
 function bh(b, x, z) {
-  switch (BK[b]) {
+  switch (SH[b]) {
     case 'plain': { let h = 31 + fbm(x, z, 1024, 1) * 30 + vn(x, z, 128, 4) * 3; const k = vn(x, z, 2048, 9); if (k > .1) h += smooth(.1, .75, k) * (80 + rdg(x, z, 1024, 10) * 210 + rdg(x, z, 256, 7) * 30); const r = river(x, z, 110); return r < .13 ? lerp(5, h, smooth(.016, .13, r)) : h; }
     case 'forest': { let h = 62 + fbm(x, z, 1024, 5) * 80 + rdg(x, z, 512, 6) * 46 + vn(x, z, 128, 8) * 7; const r = river(x, z, 120); return r < .16 ? lerp(17, h, smooth(.016, .16, r)) : h; }
     case 'desert': {
@@ -45,10 +54,10 @@ function bh(b, x, z) {
       return 24 + fbm(x, z, 2048, 13) * 30 + (c * c * (n > 0 ? 40 : 40 * c) + s * s * 6) * (.25 + .75 * f) + m + (m > 4 ? vn(x, z, 64, 19) * 4 : 0);
     }
     case 'snow': { const w = vn(x, z, 1024, 24) * 260, X = x + w, Z = z - w, a = rdg(X, Z, 2048, 21), q = rdg(X, Z, 1024, 22), c = rdg(X, z, 512, 23), e = rdg(x, Z, 256, 25); return 66 + a * a * 250 + a * q * 270 + q * c * 120 * (.3 + a) + c * e * 62 * (.25 + a) + vn(x, z, 64, 26) * 5; }
-    case 'volcano': {
+    case 'cone': case 'volcano': {
       const dx = wrap(x - volcanoSeed[1]), dz = wrap(z - volcanoSeed[2]), d = Math.sqrt(dx * dx + dz * dz) + .01, ux = dx / d * 1300, uz = dz / d * 1300; let h = 38 + fbm(x, z, 1024, 31) * 42 + rdg(x, z, 256, 32) * 30 + vn(x, z, 64, 34) * 5;
       const wob = vn(x, z, 256, 37) * 120, n = Math.abs(vn(ux + wob, uz - wob, 512, 35)); if (d < 2600) { const k = 1 - d / 2600; h += Math.pow(k, 1.9) * 930; const g = rdg(ux, uz, 256, 36); h -= g * 95 * smooth(0, .35, k) * smooth(1, .8, k); if (d < 430) { h -= smooth(430, 270, d) * 330; } }
-      mLava = d < 330 ? smooth(320, 250, d) : 0; if (d > 380 && d < 3300 && n < .085) { const e = smooth(.085, .03, n) * smooth(3300, 2500, d); mLava = Math.max(mLava, e); h -= e * 11; } const c = Math.abs(vn(x, z, 512, 33)); if (d > 1900 && c < .06) { const e = smooth(.06, .02, c); mLava = Math.max(mLava, e); h -= e * 9; } return h;
+      mLava = d < 330 ? smooth(320, 250, d) : 0; if (d > 380 && d < 3300 && n < .085) { const e = smooth(.085, .03, n) * smooth(3300, 2500, d); mLava = Math.max(mLava, e); h -= e * 11; } const c = Math.abs(vn(x, z, 512, 33)); if (d > 1900 && c < .06) { const e = smooth(.06, .02, c); mLava = Math.max(mLava, e); h -= e * 9; } if (SH[b] === 'cone') mLava = 0; return h;
     }
     case 'crater': {
       const dx = wrap(x - craterSeed[1]), dz = wrap(z - craterSeed[2]), rr = Math.sqrt(dx * dx + dz * dz) + .01, d = rr + vn(x, z, 512, 41) * 90 + vn(x, z, 128, 44) * 26; let h = 66 + fbm(x, z, 1024, 42) * 44 + pits(x, z, 512, 45, .1);
@@ -56,11 +65,25 @@ function bh(b, x, z) {
       const e = (d - 1960) / 250; h += Math.exp(-e * e) * (215 + vn(x, z, 128, 47) * 34 + vn(x, z, 256, 48) * 30); if (d > 1960 && d < 4200) { const g = rdg(dx / rr * 1500, dz / rr * 1500, 256, 49); h += g * 34 * smooth(4200, 2100, d); } if (d < 520) h += Math.pow(1 - d / 520, 1.4) * (235 + vn(x, z, 64, 50) * 40); return h;
     }
     case 'canyon': { const n = Math.abs(vn(x + vn(x, z, 512, 52) * 170, z + vn(x, z, 256, 54) * 40, 1024, 51)) + vn(x, z, 64, 55) * .009, t = smooth(.1, .165, n) * 98 + smooth(.23, .275, n) * 66 + smooth(.4, .435, n) * 52 + smooth(.62, .65, n) * 44; return lerp(9, 21, smooth(.02, .05, n)) + t + vn(x, z, 128, 53) * 7 * smooth(.04, .1, n); }
+    // --- ほかの惑星の地形 ---
+    case 'ridge': { const a = rdg(x, z, 1024, 131), q = rdg(x, z, 256, 132); return 60 + fbm(x, z, 2048, 133) * 50 + a * a * 120 + a * q * 46 + vn(x, z, 64, 134) * 4; }
+    case 'ice': { const n = Math.abs(vn(x + vn(x, z, 256, 142) * 90, z, 512, 141)), k = Math.abs(vn(x, z + vn(x, z, 256, 144) * 60, 1024, 143)); return 41 + fbm(x, z, 2048, 145) * 22 + smooth(.07, .0, n) * (16 + vn(x, z, 64, 146) * 12) + smooth(.05, .01, k) * 34 + vn(x, z, 128, 147) * 3; }
+    case 'spikes': { const a = rdg(x, z, 256, 151), q = rdg(x, z, 512, 152); return 58 + fbm(x, z, 1024, 153) * 46 + a * a * a * 96 * (.3 + q) + smooth(.72, .9, a * q) * 90 + vn(x, z, 64, 154) * 6; }
+    case 'crack': { const n = Math.abs(vn(x + vn(x, z, 512, 162) * 190, z + vn(x, z, 256, 163) * 50, 1024, 161)), m = Math.abs(vn(x + vn(x, z, 256, 165) * 60, z, 512, 164)); return 128 + fbm(x, z, 1024, 166) * 44 - smooth(.1, .045, n) * 112 - smooth(.055, .02, m) * 58 * smooth(.08, .2, n) + vn(x, z, 128, 167) * 6; }
+    case 'lava': { const h = 13 + fbm(x, z, 1024, 171) * 56 + rdg(x, z, 256, 172) * 18 + smooth(.62, .8, rdg(x, z, 512, 173)) * 74; mLava = smooth(33, 25, h); return Math.max(h, 24 + (h - 24) * .06); }
+    case 'basalt': { const a = rdg(x, z, 512, 181), c = Math.abs(vn(x, z, 512, 182)), v = vn(x, z, 256, 184); let h = 50 + fbm(x, z, 1024, 183) * 50 + a * a * 104 + Math.floor((v + 1) * 5) * 7 + rdg(x, z, 128, 185) * 9; if (c < .05) { const e = smooth(.05, .018, c); mLava = e; h -= e * 13; } return h; }
+    case 'ash': return 46 + fbm(x, z, 1024, 191) * 58 + rdg(x, z, 256, 192) * 17 + pits(x, z, 512, 193, -.3) + vn(x, z, 64, 194) * 3;
+    case 'mare': return 74 + fbm(x, z, 2048, 201) * 24 + rdg(x, z, 1024, 202) * 14 + pits(x, z, 1024, 203, -.35) + pits(x, z, 256, 204, -.1) + pits(x, z, 128, 205, .1) * .8 + vn(x, z, 64, 206) * 1.6;
+    case 'moon': return 150 + fbm(x, z, 1024, 211) * 86 + rdg(x, z, 1024, 212) * 90 + pits(x, z, 2048, 213, .3) + pits(x, z, 512, 214, .3) + pits(x, z, 256, 215, .2) + pits(x, z, 128, 216, 0) * .8 + vn(x, z, 64, 217) * 2.4;
+    case 'sea': { const k = fbm(x, z, 1024, 221); return 12 + k * 74 + smooth(.42, .66, k) * 60 + vn(x, z, 128, 222) * 5; }
+    case 'isles': { const k = fbm(x, z, 1024, 231), a = rdg(x, z, 512, 232); return 38 + k * 78 + a * a * 62 * smooth(-.25, .35, k) + vn(x, z, 128, 233) * 6; }
+    case 'atoll': { const n = Math.abs(vn(x, z, 1024, 241) - .1); return 34 + smooth(.13, .04, n) * (12 + vn(x, z, 256, 242) * 9) + fbm(x, z, 512, 243) * 9 - smooth(.35, .7, n) * 16; }
+    case 'cliff': { const k = vn(x, z, 1024, 251) + vn(x, z, 256, 252) * .16; return 20 + fbm(x, z, 512, 253) * 18 + smooth(.02, .07, k) * 92 + smooth(.3, .35, k) * 70 + smooth(.52, .56, k) * 60 + rdg(x, z, 256, 254) * 14 * smooth(.02, .2, k); }
     case 'city': return 30 + fbm(x, z, 2048, 61) * 14;
     default: { const r = rdg(x, z, 512, 66); return 40 + fbm(x, z, 1024, 65) * 58 + r * r * 78 + rdg(x, z, 128, 68) * 9 + pits(x, z, 512, 67, .55) + pits(x, z, 256, 69, .1); }
   }
 }
-function rawH(x, z) { weights(x, z); let h = 0; mLava = 0; let lv = 0, wl = 0; for (let i = 0; i < W.length; i++) if (W[i] > .012) { mLava = 0; h += bh(i, x, z) * W[i]; lv += mLava * W[i]; wl += ML[i][0] * W[i]; } mLava = lv; mWet = wl; return h; }
+function rawH(x, z) { weights(x, z); let h = 0; mLava = 0; let lv = 0, wl = 0; for (let q = 0; q < AB.length; q++) { const i = AB[q]; if (W[i] > .012) { mLava = 0; h += bh(i, x, z) * W[i]; lv += mLava * W[i]; wl += ML[i][0] * W[i]; } } mLava = lv; mWet = wl; return h; }
 
 // ===== 手続きテクスチャ =====
 function noiseTex() {
@@ -96,11 +119,11 @@ varying vec3 vN,vW; varying vec4 vC,vR,vM; varying float vE; uniform sampler2D n
 function terrainMat(world, far) {
   const m = new THREE.MeshLambertMaterial(), q = G.q.name === 'LOW' ? 0 : G.q.name === 'HIGH' ? 2 : 1;
   m.onBeforeCompile = s => {
-    s.uniforms.nz = { value: world.nz }; s.uniforms.rn = { value: world.rn }; s.uniforms.propR = { value: G.q.prop * PR }; s.uniforms.farR = world.farR;
+    s.uniforms.nz = { value: world.nz }; s.uniforms.rn = { value: world.rn }; s.uniforms.propR = { value: G.q.prop * PR }; s.uniforms.farR = world.farR; s.uniforms.wS = world.wS; s.uniforms.wD = world.wD;
     s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nattribute vec4 aC,aR,aM,aN; varying vec3 vN,vW; varying vec4 vC,vR,vM; varying float vE; uniform vec4 farR;`)
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal=aN.xyz; vN=aN.xyz; vE=aN.w; vC=aC; vR=aR; vM=aM;')
       .replace('#include <begin_vertex>', `vec3 transformed=position; vW=(modelMatrix*vec4(position,1.)).xyz;${far ? 'if(length(vW.xz-farR.xy)<farR.z-420.) transformed.y=-1e5; else transformed.y-=6.;' : ''}`);
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\n#define TQ ${far ? -1 : q}\n${far ? 'uniform vec4 farR;' : ''}` + TERR_PARS)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\n#define TQ ${far ? -1 : q}\nuniform vec3 wS,wD;\n${far ? 'uniform vec4 farR;' : ''}` + TERR_PARS)
       .replace('#include <color_fragment>', `
 ${far ? 'if(length(vW.xz-farR.xy)<farR.z) discard;' : ''}
 vec3 Nw=normalize(vN); float dist=vFogDepth, slope=1.-Nw.y; vec2 P=vW.xz; tEm=vec3(0.); tAO=vC.a;
@@ -194,7 +217,7 @@ vec3 V=-vTw/max(length(vTw),.001);
 if(wd>-.12){ float wet=smoothstep(-.09,0.,wd+(ma.a-.5)*.03)*(1.-snow); alb*=1.-.5*wet*(1.-paved); }
 if(tWat>0.){ float t=tw[0].w; vec2 w1=texture2D(rn,P*(1./36.)+t*vec2(.018,.011)).rg, w2=texture2D(rn,P*(1./90.)-t*vec2(.008,.013)).rg; vec2 wn=(w1+w2-1.)*mix(.16,.02,snow)*(1.-smoothstep(200.,1600.,dist)*.7); vec3 Nu=normalize(vec3(wn.x,1.,wn.y));
  vec3 R=reflect(-V,Nu); R.y=abs(R.y); float F=.03+.97*pow(1.-max(dot(V,Nu),0.),5.); F=mix(F,min(F+.1,.5),snow); float dp=clamp(wd*2.6,0.,1.);
- vec3 deep=mix(mix(vec3(.05,.16,.15),vec3(.006,.03,.045),dp),mix(vec3(.5,.68,.78),vec3(.14,.32,.42),dp)*(.75+.5*ma.r),snow); float fo=smoothstep(.03,.0,wd+(de.a-.5)*.03+sin(t*.9+ma.r*20.)*.004)*(1.-snow);
+ vec3 deep=mix(mix(wS,wD,dp),mix(vec3(.5,.68,.78),vec3(.14,.32,.42),dp)*(.75+.5*ma.r),snow); float fo=smoothstep(.03,.0,wd+(de.a-.5)*.03+sin(t*.9+ma.r*20.)*.004)*(1.-snow);
  deep=mix(deep,vec3(.75),fo*.6); deep=mix(deep,vec3(.85,.93,1.),snow*smoothstep(.1,.0,texture2D(nz,P*(1./70.)).b)*.7);
  vec3 sk=mix(twInscatter(R,fogColor),tw[4].rgb,smoothstep(0.,.5,R.y)); float sp=pow(max(dot(R,tw[0].xyz),0.),mix(380.,90.,smoothstep(100.,900.,dist)));
  alb=mix(alb,deep*(1.-F),tWat); tEm+=(sk*F+tw[3].rgb*sp*mix(5.,1.2,smoothstep(100.,900.,dist)))*tWat*(1.-fo*.7); Np=normalize(mix(Np,Nu,tWat)); tAO=mix(tAO,1.,tWat); }
@@ -392,29 +415,30 @@ void main(){ float az=(v.x-.5)*6.2831853, el=v.y*v.y*1.5707963; vec3 d=vec3(sin(
   }
   dispose() { this.a.dispose(); this.b.dispose(); this.n3.dispose(); this.mat.dispose(); }
 }
-const skyMat = () => new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { tw: RC.u, top: { value: new THREE.Color() }, mid: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, sunc: { value: new THREE.Color() }, amb: { value: new THREE.Color() }, ca: { value: null }, cb: { value: null }, cm: { value: 1 }, nz: { value: null } },
+const skyMat = () => new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { tw: RC.u, top: { value: new THREE.Color() }, mid: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, sunc: { value: new THREE.Color() }, amb: { value: new THREE.Color() }, ca: { value: null }, cb: { value: null }, cm: { value: 1 }, nz: { value: null }, ga: { value: new THREE.Color() }, gb: { value: new THREE.Color() }, gc: { value: new THREE.Color() }, gp: { value: new THREE.Vector4() }, gq: { value: new THREE.Vector4() } },
   vertexShader: 'varying vec3 d;void main(){d=position;vec4 p=projectionMatrix*mat4(mat3(modelViewMatrix))*vec4(position,1.);gl_Position=p.xyww;}',
-  fragmentShader: TW_FOG + `uniform vec3 top,mid,hor,sunc,amb; uniform sampler2D ca,cb,nz; uniform float cm; varying vec3 d;
+  fragmentShader: TW_FOG + `uniform vec3 top,mid,hor,sunc,amb; uniform sampler2D ca,cb,nz; uniform float cm; uniform vec3 ga,gb,gc; uniform vec4 gp,gq; varying vec3 d;
 const vec3 PD=vec3(.4588,.3440,.8192), PX=vec3(.8725,0.,-.4887), PY=vec3(-.1681,.9390,-.3001);
 float h3(vec3 p){p=fract(p*.1031);p+=dot(p,p.zyx+31.32);return fract((p.x+p.y)*p.z);}
 void main(){ vec3 n=normalize(d); float y=max(n.y,0.), nt=tw[2].w; vec3 S=tw[0].xyz;
  vec3 c=mix(hor,mid,1.-exp(-y*7.)); c=mix(c,top,smoothstep(.08,.8,y)); c=twInscatter(n,c); float s=max(dot(n,S),0.);
  // 星と銀河
- if(nt>.05&&y>.01){ vec3 q=n*95., g=floor(q); float k=h3(g); if(k>.955){ vec3 o=vec3(h3(g+7.),h3(g+13.),h3(g+29.))*.6+.2; float r=length(q-g-o); float b=pow((k-.955)/.045,5.)*2.6+.16; c+=mix(vec3(1.,.8,.6),vec3(.65,.8,1.),h3(g+3.))*b*smoothstep(.13+.05*b,.0,r)*nt*smoothstep(0.,.25,y)*(.8+.2*sin(tw[0].w*3.+k*900.)); }
-  float mw=exp(-pow(dot(n,normalize(vec3(.62,-.35,.5))),2.)*16.); vec4 m=texture2D(nz,n.xz*.6+n.y*.3), m2=texture2D(nz,n.xz*2.1-n.y); c+=mw*nt*smoothstep(0.,.4,y)*(vec3(.075,.085,.15)*(.25+m.r*1.3)+vec3(.12,.05,.09)*pow(m2.r,2.)*m.r)*smoothstep(.75,.3,m.a*.6+m2.a*.4); }
+ float st=max(nt,gp.w); if(st>.05&&y>.01){ vec3 q=n*95., g=floor(q); float k=h3(g); if(k>.955){ vec3 o=vec3(h3(g+7.),h3(g+13.),h3(g+29.))*.6+.2; float r=length(q-g-o); float b=pow((k-.955)/.045,5.)*2.6+.16; c+=mix(vec3(1.,.8,.6),vec3(.65,.8,1.),h3(g+3.))*b*smoothstep(.13+.05*b,.0,r)*st*smoothstep(0.,.25,y)*(.8+.2*sin(tw[0].w*3.+k*900.)); }
+  float mw=exp(-pow(dot(n,normalize(vec3(.62,-.35,.5))),2.)*16.); vec4 m=texture2D(nz,n.xz*.6+n.y*.3), m2=texture2D(nz,n.xz*2.1-n.y); c+=mw*st*smoothstep(0.,.4,y)*(vec3(.075,.085,.15)*(.25+m.r*1.3)+vec3(.12,.05,.09)*pow(m2.r,2.)*m.r)*(.45+.55*smoothstep(.8,.2,m.a*.75+m2.a*.25)); }
  // 巨大惑星と環
- { float a=dot(n,PD); if(a>.8){ const float RS=.205; vec2 q=vec2(dot(n,PX),dot(n,PY))/RS; float r2=dot(q,q); vec3 L=vec3(dot(S,PX),dot(S,PY),-dot(S,PD)); float vis=mix(.62,1.,nt)*smoothstep(-.02,.1,n.y);
-   vec2 e=vec2(q.x*.94+q.y*.342,(-q.x*.342+q.y*.94)); vec2 re=vec2(e.x,e.y/.2); float rr=length(re); vec3 pc=vec3(0.); float al=0.;
-   if(r2<1.){ float z=sqrt(1.-r2); vec3 N=vec3(q,z); float lt=e.y+.05*sin(e.x*3.); float bn=texture2D(nz,vec2(.13+e.x*.02,lt*.55)).r*.6+texture2D(nz,vec2(e.x*.12+z*.1,lt*2.1)).a*.4; vec3 b=mix(vec3(.42,.24,.17),vec3(.98,.80,.60),smoothstep(.25,.72,bn)); b=mix(b,vec3(.75,.42,.28),smoothstep(.6,.75,texture2D(nz,vec2(e.x*.2+z*.15,lt*.9)).a)*.6); float l=dot(N,L); float sh=smoothstep(-.12,.45,l); float rs2=length(vec2(e.x-L.x*.3,(e.y+L.y*.6)/.2)); sh*=1.-.45*smoothstep(1.3,1.45,rs2)*smoothstep(2.1,1.9,rs2)*step(0.,e.y); pc=b*sh*1.05+vec3(.25,.45,.8)*pow(1.-z,3.)*(.15+sh)*.9; al=smoothstep(1.,.965,r2); }
+ { float a=dot(n,PD); if(a>.8){ float RS=gp.x; vec2 q=vec2(dot(n,PX),dot(n,PY))/RS; float r2=dot(q,q); vec3 L=vec3(dot(S,PX),dot(S,PY),-dot(S,PD)); float vis=mix(.62,1.,nt)*smoothstep(-.02,.1,n.y)*min(gp.z,1.);    vec2 e=vec2(q.x*.94+q.y*.342,(-q.x*.342+q.y*.94)); vec2 re=vec2(e.x,e.y/.2); float rr=length(re); vec3 pc=vec3(0.); float al=0.;
+   if(r2<1.){ float z=sqrt(1.-r2); vec3 N=vec3(q,z); float lt=e.y+.05*sin(e.x*3.); float bn=texture2D(nz,vec2(.13+e.x*.02,lt*.55)).r*.6+texture2D(nz,vec2(e.x*.12+z*.1,lt*2.1)).a*.4; vec3 b=mix(ga,gb,smoothstep(.25,.72,bn)); b=mix(b,gc,smoothstep(.6,.75,texture2D(nz,vec2(e.x*.2+z*.15,lt*.9)).a)*.6); if(gq.w>.5){ vec2 tq=q*(.2+.1*(1.-z)); float ld=texture2D(nz,tq*.9+.21).r*.7+texture2D(nz,tq*2.6).a*.3; float cw=texture2D(nz,tq*vec2(1.3,2.2)+.6+tw[0].w*.0001).r*.65+texture2D(nz,tq*5.).g*.35; b=mix(ga,mix(gb,gc,smoothstep(.56,.72,ld)),smoothstep(.49,.53,ld)); b=mix(b,vec3(.95),smoothstep(.93,1.,abs(e.y)+(ld-.5)*.12)); b=mix(b,vec3(.92,.95,1.),smoothstep(.5,.72,cw)*.85); } float l=dot(N,L); float sh=smoothstep(-.12,.45,l); float rs2=length(vec2(e.x-L.x*.3,(e.y+L.y*.6)/.2)); sh*=1.-.45*smoothstep(1.3,1.45,rs2)*smoothstep(2.1,1.9,rs2)*step(0.,e.y); pc=b*sh*1.05+vec3(.25,.45,.8)*pow(1.-z,3.)*(.15+sh)*.9; al=smoothstep(1.,.965,r2); }
    else pc=vec3(0.);
-   float rg=smoothstep(1.32,1.38,rr)*smoothstep(2.25,2.15,rr); if(rg>0.&&(r2>1.||e.y<0.)){ float bd=texture2D(nz,vec2(rr*.9,.4)).a; bd=smoothstep(.25,.6,bd)*(1.-.85*smoothstep(.02,.0,abs(rr-1.86)-.02)); vec3 rc=mix(vec3(.72,.58,.46),vec3(.95,.9,.82),bd)*(.35+.65*smoothstep(-.3,.5,L.z+.6)); float ra=rg*(.25+.65*bd); pc=mix(pc,rc*.85,ra); al=max(al*(1.-ra)+ra,ra); }
-   vec3 sky=c; float day=1.-nt; c=mix(sky,sky*mix(.12,.86,day)+pc*mix(.8,1.05,day)*mix(vec3(1.),sunc,.35*day),al*vis); c+=vec3(.3,.45,.8)*exp(-max(sqrt(r2)-1.,0.)*9.)*(1.-al)*.09*vis*max(L.x+.6,0.); } }
+   float rg=gp.y*smoothstep(1.32,1.38,rr)*smoothstep(2.25,2.15,rr); if(rg>0.&&(r2>1.||e.y<0.)){ float bd=texture2D(nz,vec2(rr*.9,.4)).a; bd=smoothstep(.25,.6,bd)*(1.-.85*smoothstep(.02,.0,abs(rr-1.86)-.02)); vec3 rc=mix(vec3(.72,.58,.46),vec3(.95,.9,.82),bd)*(.35+.65*smoothstep(-.3,.5,L.z+.6)); float ra=rg*(.25+.65*bd); pc=mix(pc,rc*.85,ra); al=max(al*(1.-ra)+ra,ra); }
+   vec3 sky=c; float day=(1.-nt)*(1.-gp.w); c=mix(sky,sky*mix(.12,.86,day)+pc*mix(.8,1.05,day)*mix(vec3(1.),sunc,.35*day),al*vis); c+=vec3(.3,.45,.8)*exp(-max(sqrt(r2)-1.,0.)*9.)*(1.-al)*.09*vis*max(L.x+.6,0.); } }
  // 小さな月
- { const vec3 MD=vec3(-.548,.536,.642); float a=dot(n,MD); if(a>.9992){ vec3 q=(n-MD*a)/.036; float r2=dot(q,q); vec3 N=normalize(q-MD*sqrt(max(1.-r2,0.))); float l=smoothstep(-.05,.5,dot(N,S)); float m=texture2D(nz,q.xy*.12+q.z*.1).a; c=mix(c,c*.7+vec3(.75,.78,.85)*(.55+.5*m)*l*.7,smoothstep(1.,.9,r2)); } }
+ { const vec3 MD=vec3(-.548,.536,.642); float a=dot(n,MD); if(a>.9992&&gq.z>.5){ vec3 q=(n-MD*a)/.036; float r2=dot(q,q); vec3 N=normalize(q-MD*sqrt(max(1.-r2,0.))); float l=smoothstep(-.05,.5,dot(N,S)); float m=texture2D(nz,q.xy*.12+q.z*.1).a; c=mix(c,c*.7+vec3(.75,.78,.85)*(.55+.5*m)*l*.7,smoothstep(1.,.9,r2)); } }
+ // オーロラ
+ if(gq.y>0.&&nt>.05&&n.y>.04){ vec2 p=n.xz/(n.y+.3); float w=texture2D(nz,p*.07+tw[0].w*.0012).r; float a1=fract(p.x*.32+p.y*.12+w*1.5)-.5, a2=fract(p.x*.21-p.y*.17+w*1.9+.4)-.5; float b=exp(-a1*a1*70.)+.6*exp(-a2*a2*90.); float ry=.45+1.1*texture2D(nz,vec2(p.x*.9+w*.6,p.y*.05+tw[0].w*.003)).g; c+=mix(vec3(.05,.75,.42),vec3(.42,.16,.85),smoothstep(.25,.85,n.y+a1*.6))*b*ry*gq.y*nt*.62*smoothstep(.04,.28,n.y); }
  // 太陽
  float sd=smoothstep(.99955,.99985,s); c+=sunc*(sd*mix(26.,3.,nt)+pow(s,1400.)*mix(3.,.9,nt)+pow(s,180.)*mix(.45,.25,nt));
  // 雲
- if(n.y>0.){ vec2 u=vec2(atan(n.x,n.z)*.15915494+.5+tw[0].w*.00006,sqrt(asin(min(n.y,1.))*.63661977)); vec4 k=texture2D(ca,u); if(cm<1.) k=mix(texture2D(cb,u),k,cm); float su=k.r*k.r*2.38; float ci=smoothstep(.45,.95,texture2D(nz,vec2(n.x*.35+n.z*.1,n.z*1.1)/(n.y+.25)*.35+tw[0].w*.0004).r)*smoothstep(.12,.5,n.y)*.33; c=mix(c,c*.6+sunc*(.32+.5*pow(s,6.))+amb*.3,ci*(1.-nt*.6));
+ if(n.y>0.){ vec2 u=vec2(atan(n.x,n.z)*.15915494+.5+tw[0].w*.00006,sqrt(asin(min(n.y,1.))*.63661977)); vec4 k=texture2D(ca,u); if(cm<1.) k=mix(texture2D(cb,u),k,cm); k*=gq.x; float su=k.r*k.r*2.38; float ci=smoothstep(.45,.95,texture2D(nz,vec2(n.x*.35+n.z*.1,n.z*1.1)/(n.y+.25)*.35+tw[0].w*.0004).r)*smoothstep(.12,.5,n.y)*.33*gq.x; c=mix(c,c*.6+sunc*(.32+.5*pow(s,6.))+amb*.3,ci*(1.-nt*.6));
   vec3 cl=sunc*su*mix(2.3,.5,nt)+(amb*.75+hor*.3)*k.g*mix(1.05,.8,nt); cl=mix(cl,hor*k.a,.35*exp(-n.y*9.)); c=c*(1.-k.a)+cl; }
  else c=mix(c,twInscatter(n,hor),smoothstep(0.,-.02,n.y));
  gl_FragColor=vec4(c,1.);
@@ -428,8 +452,12 @@ const NIGHT = ['#03060f', '#0a1730', '#1b2f4f', '#a3c0ff', 1.15, '#6d8ccc', '#2c
 const KEYS = [KEY(0, ...NIGHT), KEY(.2, ...NIGHT), KEY(.235, '#0d1a44', '#4a4a80', '#c07a78', '#ff9a78', 1.0, '#8890c8', '#3a3040', 1.1, [.0, .004, .03], [.06, .0, -.02], .12, .3, .5), KEY(.275, '#254a92', '#7f97c4', '#ffc08c', '#ffae6a', 2.7, '#a4b2dc', '#5a4a40', 1.25, [.0, .006, .03], [.06, .01, -.05], .12, .3, .48),
   KEY(.36, '#16509e', '#4f92cf', '#b9d6e6', '#ffe9c8', 3.9, '#a9ccf2', '#6f6450', 1.35, [-.004, .006, .022], [.035, .012, -.03], .12, .34, .5), KEY(.62, '#124a9a', '#478bcb', '#b4d3e4', '#fff0d6', 4.0, '#a5caf2', '#6f6450', 1.35, [-.004, .006, .022], [.03, .012, -.03], .12, .34, .5),
   KEY(.7, '#1f468e', '#8e98bc', '#ffcf94', '#ffc684', 3.8, '#b0b0d4', '#7a6250', 2.0, [.0, .002, .03], [.05, .01, -.045], .07, .34, .46), KEY(.755, '#1d2a62', '#93688e', '#ffa562', '#ff9a55', 3.6, '#aaa2cc', '#8c7060', 3.3, [.004, .0, .034], [.05, .005, -.05], .02, .34, .44), KEY(.8, '#0c163c', '#45467a', '#8f6a80', '#e0a8a4', 1.0, '#7a7ec0', '#4a4058', 3.06, [.004, .0, .035], [.04, .0, .03], .12, .32, .5), KEY(.835, ...NIGHT), KEY(1, ...NIGHT)];
+// 惑星の「昼・夕・夜」の色から、時刻ごとの色設計を組み立てる
+function skyKeys(p) {
+  const D = p.day, U = p.dusk, N = p.night, L = [-.002, .003, .014], A = [.02, .008, -.02], z = [0, 0, .02], k = (t, c, o = {}) => KEY(t, c[0], c[1], c[2], c[3], o.si ?? c[4], c[5], c[6], c[7], o.n ? [-.004, .004, .02] : L, o.n ? [0, .02, .06] : A, p.sat ?? .08, .32, p.cov); return [k(0, N, { n: 1 }), k(.2, N, { n: 1 }), k(.235, [N[0], U[1], U[2], U[3], 1, N[5], N[6], N[7]], { n: 1 }), k(.275, U), k(.36, D), k(.62, D), k(.7, [D[0], D[1], U[2], U[3], D[4], D[5], D[6], D[7]]), k(.755, U), k(.8, [N[0], U[1], U[2], U[3], 1, N[5], N[6], N[7]], { n: 1 }), k(.835, N, { n: 1 }), k(1, N, { n: 1 })];
+}
 // ===== 小物のジオメトリとマテリアル =====
-const PT = ['pine', 'pineF', 'tree', 'treeF', 'rock', 'rockF', 'spire', 'crystal', 'cactus', 'dead', 'slab', 'block'], PI_ = Object.fromEntries(PT.map((k, i) => [k, i]));
+const PT = ['pine', 'pineF', 'tree', 'treeF', 'rock', 'rockF', 'spire', 'crystal', 'cactus', 'dead', 'slab', 'block', 'palm'], PI_ = Object.fromEntries(PT.map((k, i) => [k, i]));
 const PS = 7; // 1個あたり: lx,y,lz,scale,rot,type,color
 function propGeos() {
   const o = {}, tr = [.13, .09, .06], r = rng(4);
@@ -442,6 +470,7 @@ function propGeos() {
   { const L = []; for (let i = 0; i < 7; i++) { const a = i * .9 + .2, R = i ? 1.9 + r() * .8 : 0, h = i ? 5 + r() * 7 : 15, g = new THREE.CylinderGeometry(.95, 1.25, h, 6, 1); paint(g, (x, y) => { const k = .45 + .55 * (y / h + .5); return [k, k, k]; }); g.rotateZ((r() - .5) * .16).translate(Math.cos(a) * R, h / 2 - 1.6, Math.sin(a) * R); L.push(g); } o.spire = merge(L); }
   { const L = []; for (let i = 0; i < 6; i++) { const a = i * 1.1, h = i ? 3.5 + r() * 5 : 12, w = i ? .7 + r() * .5 : 1.5, g = new THREE.CylinderGeometry(.02, w, h * .28, 6, 1).translate(0, h * .86, 0), b = new THREE.CylinderGeometry(w, w * .75, h * .72, 6, 1).translate(0, h * .36, 0), f = (x, y) => { const k = .3 + .9 * y / h; return [k, k, k]; }; for (const q of [g, b]) { paint(q, f); const e = q.toNonIndexed(); e.computeVertexNormals(); e.translate(0, -.8, 0).rotateZ(i ? .35 + r() * .35 : .06).rotateY(a); L.push(e); } } o.crystal = merge(L); }
   { const m = new MB(), g = [.1, .17, .06], h = [.17, .26, .1]; m.tube(0, -1, 0, .72, 0, 7, 0, .66, 8, g, h); m.tube(0, 7, 0, .66, 0, 7.6, 0, .1, 8, h, h); for (const [s, y, q] of [[1, 2.8, 5.8], [-1, 3.9, 6.4]]) { m.tube(0, y, 0, .4, s * 2, y + .5, 0, .46, 6, g, g); m.tube(s * 2, y + .2, 0, .46, s * 2.1, q, 0, .4, 6, g, h); m.tube(s * 2.1, q, 0, .4, s * 2.1, q + .4, 0, .06, 6, h, h); } o.cactus = m.geo(); }
+  { const m = new MB(), b = [.16, .12, .08], c = [.045, .11, .03], d = [.13, .24, .06], X = [.0, .5, 1.3, 2.3], Y = [-1, 4, 8, 11.6]; for (let i = 0; i < 3; i++) m.tube(X[i], Y[i], 0, .5 - i * .08, X[i + 1], Y[i + 1], 0, .42 - i * .08, 5, b, b); for (let i = 0; i < 9; i++) { const a = i * .698 + r() * .3, C = Math.cos(a), S = Math.sin(a), l = 4.4 + r() * 1.3, x = 2.3, y = 11.5, u = 1.1 + r() * .9; m.tube(x, y, 0, .16, x + C * l * .5, y + u, S * l * .5, .62, 3, c, d); m.tube(x + C * l * .5, y + u, S * l * .5, .62, x + C * l, y - 1.2 + r() * 1.2, S * l, .05, 3, d, d); } o.palm = m.geo(); }
   { const m = new MB(), c = [.075, .06, .05]; const br = (x, y, z, a, e, L, w, d) => { const X = x + Math.cos(a) * Math.cos(e) * L, Y = y + Math.sin(e) * L, Z = z + Math.sin(a) * Math.cos(e) * L; m.tube(x, y, z, w, X, Y, Z, w * .55, 4, c, c); if (d) for (let i = 0; i < 2; i++) br(X, Y, Z, a + (i ? 1.2 : -1.1) + r() * .7, e * .62 + r() * .2, L * .68, w * .55, d - 1); }; br(0, -1, 0, 0, 1.5, 4.6, .55, 3); br(0, 2, 0, 2.6, .8, 3, .3, 1); o.dead = m.geo(); }
   { const L = [], q = (w, h, d, x, y, z, rx, rz) => { const g = new THREE.BoxGeometry(w, h, d, 1, 2, 1); paint(g, (X, Y) => { const k = .5 + .5 * (Y / h + .5); return [k, k, k]; }); g.rotateX(rx).rotateZ(rz).translate(x, y, z); L.push(g); }; q(5, 11, 1.2, 0, 3.8, 0, .08, .13); q(1.3, 7.5, 6, 4, 2.4, 1, -.1, -.06); q(6, 1, 4, 1, .5, 3.6, .2, .1); q(.35, 5, .35, -1.4, 10.4, .1, .1, .2); q(.35, 4, .35, .9, 10.3, .1, -.15, .05); q(2, 2.4, 1.6, -4, .8, 2, .5, .4); o.slab = merge(L); }
   { const b = new SB(1); b.box(0, 0, 26, 20, -4, 13, { l: LY.WINA, c: 0x8a8f96, par: 1, s: 9 }); b.box(16, 3, 9, 13, -4, 7.5, { l: LY.WINB, c: 0x767c84, par: .8, s: 9 }); b.box(-4, 2, 7, 5, 12, 15.5, { l: LY.VENT, c: 0x9aa0a6 }); b.cyl(7, -5, 2.1, 12, 16.5, { n: 7, c: 0xa39a8c, l: LY.PANEL }); b.box(-9, -6, .5, .5, 12, 23, { l: 0, c: 0x55595f }); o.block = glowAttr(b).geo2; }
@@ -487,6 +516,7 @@ function moteMesh(world) {
 }
 //           粒子色(rgb) 不透明(+)/発光(-)   速度xyz   大きさ
 const MOTE = { plain: [[.9, .85, .6], .35, [1.2, .15, .6], .05], forest: [[.8, .9, .5], .4, [.6, -.25, .3], .055], desert: [[.75, .55, .35], .4, [11, .3, 5], .06], snow: [[.95, .98, 1], .95, [3, -3.4, 1.6], .055], volcano: [[3.2, .8, .12], -1, [1.6, 2.2, 1], .07], crater: [[.6, .45, 1.2], -.6, [.2, .5, .2], .05], canyon: [[.8, .55, .35], .3, [4, .4, 2], .05], city: [[.6, .62, .66], .25, [1, -.6, .5], .045], waste: [[.55, .5, .46], .7, [2.4, -1, 1.2], .08] };
+for (const k of LK) MOTE[k] = LANDS[k][5];
 const MOL = BK.map(k => MOTE[k]);
 // ===== 施設の設計。col=コライダー追加, sec(x,z)=描画の分割単位(SB) =====
 const HOMEC = { hull: 0xb9c3cc, dark: 0x3b444e, blue: 0x2b5fa8, conc: 0x8d9398, trim: 0xe8a820 };
@@ -604,14 +634,26 @@ export class World {
     const n = NC * NC; this.H = new Array(n); this.C = new Array(n); this.M = new Array(n); this.R = new Array(n); this.B = new Array(n); this.lru = [];
     this.FH = new Float32Array(NF * NF).fill(NaN); this.FA = new Uint8Array(NF * NF * 13);
     this.props = new Map(); this.chunks = new Map(); this.free = [[], [], []]; this.queue = []; this.pq = []; this.last = null; this.cols = new Map(); this.night = 0; this.o = new Float64Array(14); this.foc = { value: new THREE.Vector3() };
-    for (const p of POIS) p.h = 0; for (const p of POIS) p.h = Math.max(12, rawH(p.x, p.z)); this.group = new THREE.Group(); this.buildPOI();
+    this.pl = use(G.planet); this.wS = { value: new THREE.Color() }; this.wD = { value: new THREE.Color() }; this.group = new THREE.Group(); this.buildPOI();
   }
+  get pois() { return this.pl.pois; }
+  // 別の惑星へ降りる: 地形・施設・小物の控えを捨てて作り直す(材質や画質の設定はそのまま使う)
+  land(id) {
+    this.reset(); for (const o of this.poi) if (o.g) { o.g.removeFromParent(); o.g.traverse(m => m.geometry && m.geometry.dispose()); o.g = null; }
+    const n = NC * NC; this.H = new Array(n); this.C = new Array(n); this.M = new Array(n); this.R = new Array(n); this.B = new Array(n); this.lru = []; this.FH.fill(NaN); this.props.clear(); this.pst = null; this.queue.length = 0; this.cols.clear(); this.hx.fill(1e9); this.hk = null; this.zoneName = ''; G.planet = id; this.pl = use(id); this.buildPOI(); this._look();
+  }
+  // 惑星ごとの空と水の色
+  _look() { const p = this.pl, g = p.giant, U = this.skyM.uniforms, w = p.water || ['#0d2927', '#02080c']; G.grav = p.g; this.keys = p.sky ? skyKeys(p.sky) : KEYS; g.c.forEach((c, i) => U['g' + 'abc'[i]].value.set(c)); U.gp.value.set(...g.p); U.gq.value.set(...g.q); if (p.water) { this.wS.value.set(w[0]); this.wD.value.set(w[1]); } else { this.wS.value.setRGB(.05, .16, .15); this.wD.value.setRGB(.006, .03, .045); } }
+  // その場所が水面か / 溶岩の強さ(0〜1)
+  _q(x, z) { const i = Math.round((x + HALF) / CELL) & NG - 1, j = Math.round((z + HALF) / CELL) & NG - 1; this._cell(i, j); return [(j >> 5) * NC + (i >> 5), ((j & 31) * SEG + (i & 31)) * 4]; }
+  wet(x, z) { const [k, q] = this._q(x, z); return this.R[k][q + 3] > 129 && this.M[k][q + 2] < 128; }
+  lava(x, z) { const [k, q] = this._q(x, z); return this.M[k][q + 3] / 255; }
   // --- 高さと地表素材 --- 戻り値=衝突用の高さ(水中は水面から最大1.2m沈む)
   _calc(gx, gz) {
     const x = gx * CELL - HALF, z = gz * CELL - HALF, O = this.o; let h = rawH(x, z), lava = mLava, wl = mWet, pf = 0; const n = clamp(vn(x, z, 64, 81) * .35 + vn(x, z, 512, 82) * .4 + .5, 0, 1); let r = 0, g = 0, b = 0, R = 0, Gc = 0, Bc = 0, veg = 0, st = 0, sn = 0, sp = 0;
-    for (let j = 0; j < W.length; j++) { const w = W[j]; if (w > .012) { const a = CL[j][0], e = CL[j][1], k = CL[j][2], m = ML[j]; r += lerp(a[0], e[0], n) * w; g += lerp(a[1], e[1], n) * w; b += lerp(a[2], e[2], n) * w; R += k[0] * w; Gc += k[1] * w; Bc += k[2] * w; veg += m[1] * w; st += m[2] * w; sn += m[3] * w; sp += m[4] * w; } }
+    for (let i = 0; i < AB.length; i++) { const j = AB[i], w = W[j]; if (w > .012) { const a = CL[j][0], e = CL[j][1], k = CL[j][2], m = ML[j]; r += lerp(a[0], e[0], n) * w; g += lerp(a[1], e[1], n) * w; b += lerp(a[2], e[2], n) * w; R += k[0] * w; Gc += k[1] * w; Bc += k[2] * w; veg += m[1] * w; st += m[2] * w; sn += m[3] * w; sp += m[4] * w; } }
     const db = domB; if (BK[db] === 'forest') veg *= vn(x, z, 256, 91) > -.45 ? 1 : .72;
-    for (const p of POIS) { const d = Math.hypot(wrap(x - p.x), wrap(z - p.z)); if (d < p.r * 2.2) { const f = smooth(p.r * 2.2, p.r * 1.12, d); h = lerp(h, p.h, f); wl = lerp(wl, -90, smooth(0, .4, f)); lava *= 1 - f; if (d < p.r * 1.15) pf = smooth(p.r * 1.2, p.r, d); } }
+    for (const p of PO) { const d = Math.hypot(wrap(x - p.x), wrap(z - p.z)); if (d < p.r * 2.2) { const f = smooth(p.r * 2.2, p.r * 1.12, d); h = lerp(h, p.h, f); wl = lerp(wl, -90, smooth(0, .4, f)); lava *= 1 - f; if (d < p.r * 1.15) pf = smooth(p.r * 1.2, p.r, d); } }
     if (pf) { r = lerp(r, 40, pf); g = lerp(g, 41, pf); b = lerp(b, 43, pf); sp = lerp(sp, -1, pf); veg *= 1 - pf; sn *= 1 - pf * .8; }
     const dp = wl - h; O[0] = r; O[1] = g; O[2] = b; O[3] = clamp(sp * 127 + 128, 0, 255); O[4] = veg * 255; O[5] = st * 255; O[6] = sn * 255; O[7] = lava * 255; O[8] = R; O[9] = Gc; O[10] = Bc; O[11] = clamp(dp * 8 + 128, 0, 255); O[12] = db; return dp > 0 ? wl - Math.min(1.2, dp) : h;
   }
@@ -702,11 +744,11 @@ export class World {
   reset() { for (const [, c] of this.chunks) this._drop(c); this.chunks.clear(); this.last = null; this.propDirty = true; this.air = null; this.fw = null; this.pq.length = 0; }
   // --- 小物 ---
   _propsInit(scene) {
-    const geos = propGeos(); this.vegM = propMat(this, 'veg'); this.rockM = propMat(this, 'rock'); this.crysM = propMat(this, 'crys'); const veg = { pine: 1, pineF: 1, tree: 1, treeF: 1, cactus: 1, dead: 1 }, cap = this.cap; this.pm = {}; this.pcap = {};
+    const geos = propGeos(); this.vegM = propMat(this, 'veg'); this.rockM = propMat(this, 'rock'); this.crysM = propMat(this, 'crys'); const veg = { pine: 1, pineF: 1, tree: 1, treeF: 1, cactus: 1, dead: 1, palm: 1 }, cap = this.cap; this.pm = {}; this.pcap = {};
     for (const k of PT) { const near = k === 'pine' || k === 'tree', n = near ? Math.ceil(cap * .3) : k === 'rock' ? Math.ceil(cap * .2) : k === 'pineF' || k === 'treeF' || k === 'rockF' ? cap : Math.ceil(cap * .35), m = new THREE.InstancedMesh(geos[k], k === 'block' ? this.sMat : k === 'crystal' ? this.crysM : veg[k] ? this.vegM : this.rockM, n); this.pcap[k] = n; m.frustumCulled = false; m.count = 0; m.visible = false; m.castShadow = this.q.shadow > 0 && !/F$/.test(k); m.receiveShadow = this.q.shadow > 0; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage); this.pm[k] = m; scene.add(m); }
   }
   _chunkProps(cx, cz, end = 1e15) {
-    const wx = ((cx + NC / 2) % NC + NC) % NC, wz = ((cz + NC / 2) % NC + NC) % NC, k = wz * NC + wx; let a = this.props.get(k); if (a) return a; const st = this.pst && this.pst.k === k ? this.pst : (this.pst = { k, L: [], r: rng(k * 7919 + 13), i: 0 }), { L, r } = st, x0 = wx * CH - HALF, z0 = wz * CH - HALF, near = POIS.filter(p => Math.hypot(wrap(x0 + 256 - p.x), wrap(z0 + 256 - p.z)) < p.r * 1.2 + 380), n = 640;
+    const wx = ((cx + NC / 2) % NC + NC) % NC, wz = ((cz + NC / 2) % NC + NC) % NC, k = wz * NC + wx; let a = this.props.get(k); if (a) return a; const st = this.pst && this.pst.k === k ? this.pst : (this.pst = { k, L: [], r: rng(k * 7919 + 13), i: 0 }), { L, r } = st, x0 = wx * CH - HALF, z0 = wz * CH - HALF, near = PO.filter(p => Math.hypot(wrap(x0 + 256 - p.x), wrap(z0 + 256 - p.z)) < p.r * 1.2 + 380), n = 640;
     for (; st.i < n; st.i++) { if ((st.i & 7) === 7 && performance.now() > end) { st.i++; return null; }
       const lx = r() * CH, lz = r() * CH, t = r(), s = r(), x = x0 + lx, z = z0 + lz, b = this.biomeAt(x, z); let T = -1, c = 0xffffff, sc = .8 + s * .7, sink = .5;
       if (b === 'forest') { const d = vn(x, z, 256, 91); if (d > -.45) { if (t < .9) { T = d + (s - .5) * .8 > .1 ? PI_.tree : PI_.pine; sc = 1 + s * .85; c = [0xffffff, 0xdfe8b0, 0xc8e0a8, 0xf0d898][s * 4 | 0]; } else T = PI_.rock, c = 0x6e7060; } else if (t < .05) T = PI_.rock, c = 0x7a7a6a; }
@@ -717,6 +759,17 @@ export class World {
       else if (b === 'crater') { const d = vn(x, z, 256, 94); if (d > .3 && t < .22) T = PI_.crystal, c = [0x9a5cff, 0x5c7cff, 0xc86cff][s * 3 | 0], sc = .6 + s * s * 1.9; else if (t < .1) T = PI_.rock, c = 0x9a90a8, sc *= .6 + s * s * 4, sink = 1; }
       else if (b === 'canyon') { if (t < .025) T = PI_.cactus; else if (t < .14) T = PI_.rock, c = 0xc67a4c, sc *= .5 + s * s * 4.5, sink = 1; else if (t < .155) T = PI_.dead; }
       else if (b === 'city') { if (t < .075) T = PI_.block, sc = .9 + s * .7, sink = 0; else if (t < .1) T = PI_.slab, c = 0x8d9296; }
+      else if (b === 'rdune' || b === 'rcone') { if (t < .06) T = PI_.rock, c = 0xa85636, sc *= .5 + s * s * 4, sink = 1; else if (t < .066) T = PI_.spire, c = 0x9a4c34, sc *= 1.4 + s; }
+      else if (b === 'rmesa') { if (t < .13) T = PI_.rock, c = 0xb0583a, sc *= .5 + s * s * 5, sink = 1; else if (t < .15) T = PI_.spire, c = 0xa4502f, sc *= 1 + s * 1.6; }
+      else if (b === 'rcrat' || b === 'rpole') { if (t < .1) T = PI_.rock, c = b === 'rpole' ? 0x1a86450 : 0x8a4c3a, sc *= .6 + s * s * 4, sink = 1; else if (b === 'rcrat' && t < .125 && vn(x, z, 256, 95) > .2) T = PI_.crystal, c = 0xff7a4c, sc = .6 + s * 1.2; }
+      else if (b === 'ifield' || b === 'imount') { if (t < .035) T = PI_.rock, c = 0x19ab4cc, sc *= .7 + s * s * 4, sink = 1; else if (t < .05) T = PI_.crystal, c = 0x8fd4ff, sc = .5 + s * s; }
+      else if (b === 'ispike' || b === 'icrack') { if (t < (b === 'ispike' ? .075 : .03)) T = PI_.crystal, c = [0x7fd0ff, 0xa8f0ff, 0x6a9cff][s * 3 | 0], sc = .7 + s * s * 2.8; else if (t < .22) T = PI_.rock, c = 0x188a8c4, sc *= .6 + s * s * 3, sink = 1; }
+      else if (b === 'lsea' || b === 'lcone' || b === 'lrock') { if (t < .07) T = PI_.spire, c = 0x4a4048, sc *= .9 + s * s * 2.6; else if (t < .18) T = PI_.rock, c = 0x3c3438, sc *= .5 + s * s * 4.5, sink = 1; else if (t < .19) T = PI_.crystal, c = 0xff5a1c, sc = .5 + s; }
+      else if (b === 'lash') { if (t < .06) T = PI_.dead, sc *= 1.3; else if (t < .13) T = PI_.rock, c = 0x5a504a, sc *= .5 + s * s * 3, sink = 1; }
+      else if (b === 'mmare' || b === 'mhigh' || b === 'mcrat') { if (t < .08) T = PI_.rock, c = b === 'mhigh' ? 0xb4b5ba : 0x7c7d84, sc *= .3 + s * s * s * 5, sink = 1; }
+      else if (b === 'mcrys') { if (t < .065) T = PI_.crystal, c = [0xb08cff, 0x6cf0e0, 0xff9ae8][s * 3 | 0], sc = .6 + s * s * 2.6; else if (t < .2) T = PI_.rock, c = 0x6a6484, sc *= .5 + s * s * 3, sink = 1; }
+      else if (b === 'ojung' || b === 'ocliff') { if (t < (b === 'ojung' ? .34 : .12)) T = PI_.palm, sc = .85 + s * .7, c = [0xffffff, 0xe8f0b0, 0xc8f0a8][s * 3 | 0]; else if (t < (b === 'ojung' ? .66 : .3)) T = PI_.tree, sc = 1 + s * .8, c = [0xffffff, 0xc8f0a0, 0xa8e890][s * 3 | 0]; else if (t < .71 && t > .67) T = PI_.rock, c = 0x8a8674, sc *= .6 + s * s * 3; }
+      else if (b === 'osea' || b === 'oatoll') { if (t < .1) T = PI_.palm, sc = .85 + s * .6; else if (t < .14) T = PI_.rock, c = b === 'oatoll' ? 0xe08c8c : 0xb0a488, sc *= .4 + s * s * 2.4; }
       else { if (t < .06) T = PI_.dead, sc *= 1.2; else if (t < .1) T = PI_.slab, c = 0x7d766c, sc *= .8 + s; else if (t < .2) T = PI_.rock, c = 0x6b6258, sc *= .6 + s * s * 3.4, sink = 1; }
       if (T < 0) continue; let ok = true; for (const p of near) if (Math.hypot(wrap(x - p.x), wrap(z - p.z)) < p.r * 1.16) { ok = false; break; } if (!ok) continue; const X = Math.round((x + HALF) / CELL) & NG - 1, Z = Math.round((z + HALF) / CELL) & NG - 1, kk = (Z >> 5) * NC + (X >> 5), q = ((Z & 31) * SEG + (X & 31)) * 4; if (this.R[kk][q + 3] > 126 || this.M[kk][q + 3] > 40) continue;
       const h = this.height(x, z); if (T === PI_.pine || T === PI_.tree || T === PI_.block) { const g = Math.max(Math.abs(this.height(x + 6, z) - h), Math.abs(this.height(x, z + 6) - h)); if (g > (T === PI_.block ? 1.6 : 5.4)) continue; } L.push(lx, h - sink * sc, lz, sc, T === PI_.block ? (s * 4 | 0) * 1.5708 : s * 47, T, c);
@@ -732,13 +785,13 @@ export class World {
   // 巨大兵器の足元の木を踏み倒す。keep = 残す割合
   crush(x, z, R, keep = 0) {
     const a0 = Math.floor((x - R) / CH), a1 = Math.floor((x + R) / CH), b0 = Math.floor((z - R) / CH), b1 = Math.floor((z + R) / CH); let n = 0;
-    for (let j = b0; j <= b1; j++) for (let i = a0; i <= a1; i++) { const a = this.props.get((((j + NC / 2) % NC + NC) % NC) * NC + (((i + NC / 2) % NC + NC) % NC)); if (!a) continue; for (let o = 0; o < a.length; o += PS) { const T = a[o + 5]; if (T > 3 && T !== 9 || !a[o + 3]) continue; const d = Math.hypot(i * CH + a[o] - x, j * CH + a[o + 2] - z); if (d > R || keep && (o / PS % 97) * 37 % 97 / 97 < keep) continue; a[o + 3] = 0; n++; } }
+    for (let j = b0; j <= b1; j++) for (let i = a0; i <= a1; i++) { const a = this.props.get((((j + NC / 2) % NC + NC) % NC) * NC + (((i + NC / 2) % NC + NC) % NC)); if (!a) continue; for (let o = 0; o < a.length; o += PS) { const T = a[o + 5]; if (T > 3 && T !== 9 && T !== 12 || !a[o + 3]) continue; const d = Math.hypot(i * CH + a[o] - x, j * CH + a[o + 2] - z); if (d > R || keep && (o / PS % 97) * 37 % 97 / 97 < keep) continue; a[o + 3] = 0; n++; } }
     if (n) this.propDirty = true; return n;
   }
   _tread() { const t = G.time; if (this.trT > t && this.trT < t + 1) return; this.trT = t + .3; for (const u of G.units) if (u.boss && !u.dead && !u.ace && u.pos.y - this.height(u.pos.x, u.pos.z) < u.r * 2.5 + 20) { this.crush(u.pos.x, u.pos.z, u.r * 1.3 + 12); this.crush(u.pos.x, u.pos.z, 115, .22); } }
   // --- 施設 ---
   buildPOI() {
-    this.poi = POIS.map(p => { const o = { p, blds: [], S: new Map(), Gd: new SB(0), L: new Lamps() }, r = rng(p.x * 31 + p.z * 17 + 99), y = p.h, gl = { home: .55, ebase: -.7, city: 1, hq: -1 }[p.kind], N = p.kind === 'city' ? 440 : 1e9; p.gens = []; p.turrets = []; p.spawns = [];
+    this.poi = PO.map(p => { const o = { p, blds: [], S: new Map(), Gd: new SB(0), L: new Lamps() }, r = rng(p.x * 31 + p.z * 17 + 99), y = p.h, gl = { home: .55, ebase: -.7, city: 1, hq: -1 }[p.kind], N = p.kind === 'city' ? 440 : 1e9; p.gens = []; p.turrets = []; p.spawns = [];
       const B = (x, z, w, h, d, y0 = 0, roof) => { if (h > 3) o.blds.push([x, y + y0 + h / 2, z, w, h, d]); this._addCol(p.x + x - w / 2, p.x + x + w / 2, roof ? y + y0 : y - 5, y + y0 + h, p.z + z - d / 2, p.z + z + d / 2); }, sec = (x, z) => { const k = Math.floor(x / N + .5) + ',' + Math.floor(z / N + .5); let s = o.S.get(k); if (!s) o.S.set(k, s = new SB(gl)); return s; };
       DESIGN[p.kind](p, r, p.kind === 'city' ? sec : sec(0, 0), o.Gd, o.L, B); /* レーダー用: 大きい順に80個 */ o.blds.sort((a, b) => b[3] * b[5] * Math.sqrt(b[4]) - a[3] * a[5] * Math.sqrt(a[4])); o.blds.length = Math.min(80, o.blds.length); return o; });
   }
@@ -763,17 +816,17 @@ export class World {
   _sky(scene) {
     this.sunDir = new THREE.Vector3(0, 1, 0); this.sun = new THREE.DirectionalLight(0xffffff, 3); this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1); scene.add(this.sun, this.sun.target, this.hemi); const q = this.q;
     if (q.shadow) { this.sun.castShadow = true; this.sun.shadow.mapSize.set(q.shadow, q.shadow); const c = this.sun.shadow.camera, s = this.shS = q.shadow > 1500 ? 130 : 80; c.left = c.bottom = -s; c.right = c.top = s; c.near = 10; c.far = 700; this.sun.shadow.bias = -.0008; this.sun.shadow.normalBias = .35; }
-    scene.fog = new THREE.Fog(0xaaccee, q.view * .35, q.view * .97); this.skyM = skyMat(); this.skyM.uniforms.nz.value = this.nz; this.clouds = new Clouds(); this.sky = new THREE.Mesh(new THREE.SphereGeometry(10, 24, 16), this.skyM); this.sky.frustumCulled = false; this.sky.renderOrder = .8; scene.add(this.sky);
+    scene.fog = new THREE.Fog(0xaaccee, q.view * .35, q.view * .97); this.skyM = skyMat(); this.skyM.uniforms.nz.value = this.nz; this.clouds = new Clouds(); this.sky = new THREE.Mesh(new THREE.SphereGeometry(10, 24, 16), this.skyM); this.sky.frustumCulled = false; this.sky.renderOrder = .8; scene.add(this.sky); this._look();
   }
   sky_(cam, focus) {
-    const t = ((G.tod % 1) + 1) % 1, K = KEYS, U = this.skyM.uniforms, now = performance.now() * .001 % 4096; let i = 0; while (K[i + 1].t < t) i++; const a = K[i], b = K[i + 1], f = (t - a.t) / (b.t - a.t || 1); if (cam.far < 12000) { cam.far = 14000; cam.updateProjectionMatrix(); }
+    const t = ((G.tod % 1) + 1) % 1, K = this.keys, U = this.skyM.uniforms, now = performance.now() * .001 % 4096; let i = 0; while (K[i + 1].t < t) i++; const a = K[i], b = K[i + 1], f = (t - a.t) / (b.t - a.t || 1); if (cam.far < 12000) { cam.far = 14000; cam.updateProjectionMatrix(); }
     // バイオームの空気(カメラ位置で滑らかに混ぜる)
-    if (!this.air || now - this.airT > .25 || now < this.airT) { const j = !this.air, A = this.air || (this.air = { c: new THREE.Color(), m: 0, d: 1, s: 1, w: new Float64Array(BK.length) }), k = j ? 1 : .12; this.airT = now; weights(wrap(focus.x), wrap(focus.z)); _c1.setRGB(0, 0, 0); let m = 0, d = 0, s = 0, mb = 0; for (let j = 0; j < W.length; j++) { const w = W[j]; if (!w) continue; const e = AL[j]; _c1.r += e.c.r * w; _c1.g += e.c.g * w; _c1.b += e.c.b * w; m += e.m * w; d += e.d * w; s += e.s * w; if (w > W[mb]) mb = j; } A.c.lerp(_c1, k); A.m = lerp(A.m, m, k); A.d = lerp(A.d, d, k); A.s = lerp(A.s, s, k); if (j || mb !== this.mb) { this.mb = mb; } const M = MOL[mb], c = this.moteC.value, v = this.moteV.value; c.x = lerp(c.x, M[0][0], k); c.y = lerp(c.y, M[0][1], k); c.z = lerp(c.z, M[0][2], k); c.w = Math.sign(M[1]) * lerp(Math.abs(c.w), Math.abs(M[1]), k); v.set(lerp(v.x, M[2][0], k), lerp(v.y, M[2][1], k), lerp(v.z, M[2][2], k), lerp(v.w, M[3], k)); this.vol = W[BI.volcano]; this.wc = W[BI.city]; }
+    if (!this.air || now - this.airT > .25 || now < this.airT) { const j = !this.air, A = this.air || (this.air = { c: new THREE.Color(), m: 0, d: 1, s: 1, w: new Float64Array(BK.length) }), k = j ? 1 : .12; this.airT = now; weights(wrap(focus.x), wrap(focus.z)); _c1.setRGB(0, 0, 0); let m = 0, d = 0, s = 0, mb = 0; for (let j = 0; j < W.length; j++) { const w = W[j]; if (!w) continue; const e = AL[j]; _c1.r += e.c.r * w; _c1.g += e.c.g * w; _c1.b += e.c.b * w; m += e.m * w; d += e.d * w; s += e.s * w; if (w > W[mb]) mb = j; } A.c.lerp(_c1, k); A.m = lerp(A.m, m, k); A.d = lerp(A.d, d, k); A.s = lerp(A.s, s, k); if (j || mb !== this.mb) { this.mb = mb; } const M = MOL[mb], c = this.moteC.value, v = this.moteV.value; c.x = lerp(c.x, M[0][0], k); c.y = lerp(c.y, M[0][1], k); c.z = lerp(c.z, M[0][2], k); c.w = Math.sign(M[1]) * lerp(Math.abs(c.w), Math.abs(M[1]), k); v.set(lerp(v.x, M[2][0], k), lerp(v.y, M[2][1], k), lerp(v.z, M[2][2], k), lerp(v.w, M[3], k)); this.vol = W[BI.volcano] + W[BI.lcone] + W[BI.lsea] * 1.2 + W[BI.lrock] * .4; this.wc = W[BI.city]; }
     const A = this.air, dtm = Math.min(.1, Math.max(0, now - (this.pt || now))); this.pt = now; this.moteO.value.addScaledVector(_v3.set(this.moteV.value.x, this.moteV.value.y, this.moteV.value.z), dtm);
-    const tint = (o, x, y, m) => { o.lerpColors(x, y, f); const l = lum(o), al = lum(A.c); _c2.copy(A.c).multiplyScalar(l / al * lerp(.75, 1.1, al)); return o.lerp(_c2, A.m * m); };
+    const tint = (o, x, y, m) => { o.lerpColors(x, y, f); const l = lum(o), al = Math.max(lum(A.c), .004); _c2.copy(A.c).multiplyScalar(l / al * lerp(.75, 1.1, al)); return o.lerp(_c2, A.m * m); };
     tint(U.top.value, a.top, b.top, .3); tint(U.mid.value, a.mid, b.mid, .65); tint(U.hor.value, a.hor, b.hor, 1); const nz = clamp(1 - smooth(.225, .275, t) + smooth(.755, .82, t), 0, 1) * (this.wc || 0); if (nz > .02) { U.hor.value.lerp(_c1.setRGB(.13, .075, .085), nz * .75); U.mid.value.lerp(_c1.setRGB(.022, .02, .045), nz * .4); } U.sunc.value.lerpColors(a.sun, b.sun, f); const si = lerp(a.si, b.si, f); this.sun.color.copy(U.sunc.value); this.sun.intensity = si; tint(this.hemi.color, a.hs, b.hs, .5); this.hemi.groundColor.lerpColors(a.hg, b.hg, f); if (this.vol > .05) this.hemi.groundColor.lerp(_c1.setRGB(.5, .1, .03), this.vol * .5); this.hemi.intensity = lerp(a.hi, b.hi, f); this.scene.fog.color.copy(U.hor.value); U.amb.value.copy(U.mid.value).lerp(this.hemi.color, .35).multiplyScalar(.95);
     const nt = this.night = clamp(1 - smooth(.225, .275, t) + smooth(.755, .82, t), 0, 1); const an = (t - .25) * TAU; if (t < .232 || t > .81) this.sunDir.set(.28, .62, .73).normalize(); else this.sunDir.set(Math.cos(an) * .8, Math.max(.055, Math.sin(an) * .92), .45).normalize();
-    const sd = this.sunDir, S = U.sunc.value, sc = (1 - nt) * lerp(.22, .85, 1 - clamp(sd.y * 1.6, 0, 1)) * A.s + nt * .05; RC.set(0, sd.x, sd.y, sd.z, now); RC.set(1, S.r * sc, S.g * sc, S.b * sc); RC.set(2, .00023 * A.d, .0062, focus.y > 300 ? 60 : 40, nt); const dl = si / Math.PI; RC.set(3, S.r * dl, S.g * dl, S.b * dl); RC.set(4, U.top.value.r * .7 + U.mid.value.r * .3, U.top.value.g * .7 + U.mid.value.g * .3, U.top.value.b * .7 + U.mid.value.b * .3, 0); const L = j => lerp(a.lift[j], b.lift[j], f), Q = j => lerp(a.gain[j], b.gain[j], f); RC.set(5, L(0), L(1), L(2), lerp(a.sat, b.sat, f)); RC.set(6, Q(0), Q(1), Q(2), lerp(a.con, b.con, f)); RC.set(7, .8, .45, .000085 * A.d, .62);
+    const sd = this.sunDir, S = U.sunc.value, sc = (1 - nt) * lerp(.22, .85, 1 - clamp(sd.y * 1.6, 0, 1)) * A.s + nt * .05; RC.set(0, sd.x, sd.y, sd.z, now); RC.set(1, S.r * sc, S.g * sc, S.b * sc); const sm = this.pl.storm ? 1 + 3.2 * (this.storm = smooth(.45, .9, Math.sin(G.tod * TAU * 5 + 2))) : 1; RC.set(2, .00023 * A.d * sm, .0062, focus.y > 300 ? 60 : 40, nt); const dl = si / Math.PI; RC.set(3, S.r * dl, S.g * dl, S.b * dl); RC.set(4, U.top.value.r * .7 + U.mid.value.r * .3, U.top.value.g * .7 + U.mid.value.g * .3, U.top.value.b * .7 + U.mid.value.b * .3, 0); const L = j => lerp(a.lift[j], b.lift[j], f), Q = j => lerp(a.gain[j], b.gain[j], f); RC.set(5, L(0), L(1), L(2), lerp(a.sat, b.sat, f)); RC.set(6, Q(0), Q(1), Q(2), lerp(a.con, b.con, f)); RC.set(7, .8 * Math.min(2, sm), .45, .000085 * A.d, .62);
     if (G.renderer) G.renderer.toneMappingExposure = lerp(.88, 1.12, nt); if (G.post) G.post.rays = (1 - nt) * clamp(1.3 - sd.y, .3, 1);
     this.clouds.update(sd, lerp(a.cov, b.cov, f), now); U.ca.value = this.clouds.a.texture; U.cb.value = this.clouds.b.texture; U.cm.value = this.clouds.mix; this.sky.position.copy(cam.position); for (const o of this.poi) if (o.bm) o.bm.visible = nt > .05;
     // 影: テクセルに揃えて揺れを防ぐ
@@ -781,12 +834,17 @@ export class World {
   }
   timeName() { const t = ((G.tod % 1) + 1) % 1; return t < .22 || t > .8 ? '夜' : t < .32 ? '朝' : t < .68 ? '昼' : '夕方'; }
   // --- 全体地図 ---
-  mapCanvas(n = 160) {
-    if (this.map) return this.map; const c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d'), im = x.createImageData(n, n), g = v => Math.pow(clamp(v, 0, 255) / 255, 1 / 2.2) * 255, O = this.o;
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const gx = Math.floor((i + .5) / n * NG), gz = Math.floor((j + .5) / n * NG), h2 = this._calc((gx + NG - 5) % NG, (gz + 5) % NG), h = this._calc(gx, gz), l = clamp(.78 + (h - h2) * .007 + h * .0005, .35, 1.35), o = (j * n + (n - 1 - i)) * 4; let r = O[0], a = O[1], b = O[2]; if (O[11] > 129) { r = 14; a = 48; b = 62; if (O[6] > 128) r = 120, a = 165, b = 190; } if (O[7] > 60) { r = 255; a = 70; b = 12; } im.data[o] = g(r) * l; im.data[o + 1] = g(a) * l; im.data[o + 2] = g(b) * l; im.data[o + 3] = 255; }
-    x.putImageData(im, 0, 0); return this.map = c;
+  // 惑星ごとに一度だけ作って控える。今いる惑星と違うときは、地形の表だけを一時的に切り替える
+  mapCanvas(n = 160, id = this.pl.id) {
+    const key = id + n; if (MAPS.has(key)) return MAPS.get(key); const cur = this.pl.id; if (id !== cur) use(id); try { return this._map(n, key); } finally { if (id !== cur) use(cur); }
+  }
+  _map(n, key) {
+    const sea = PL.sea; const c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d'), im = x.createImageData(n, n), g = v => Math.pow(clamp(v, 0, 255) / 255, 1 / 2.2) * 255, O = this.o;
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const gx = Math.floor((i + .5) / n * NG), gz = Math.floor((j + .5) / n * NG), h2 = this._calc((gx + NG - 5) % NG, (gz + 5) % NG), h = this._calc(gx, gz), l = clamp(.78 + (h - h2) * .007 + h * .0005, .35, 1.35), o = (j * n + (n - 1 - i)) * 4; let r = O[0], a = O[1], b = O[2]; if (O[11] > 129) { r = sea ? 4 : 14; a = sea ? 78 : 48; b = sea ? 104 : 62; if (O[6] > 128) r = 120, a = 165, b = 190; } if (O[7] > 60) { r = 255; a = 70; b = 12; } im.data[o] = g(r) * l; im.data[o + 1] = g(a) * l; im.data[o + 2] = g(b) * l; im.data[o + 3] = 255; }
+    x.putImageData(im, 0, 0); MAPS.set(key, c); return c;
   }
 }
+const MAPS = new Map();
 const _sz = new THREE.Vector2(), _v3 = new THREE.Vector3();
 // 地図座標: +Xは「左」なので、北(+Z)を上にすると画像ではXが反転する
 export const mapXY = (x, z, n) => [(.5 - wrap(x) / WORLD) * n, (.5 - wrap(z) / WORLD) * n];

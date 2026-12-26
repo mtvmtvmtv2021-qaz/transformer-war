@@ -1,7 +1,7 @@
 // サーバー不要のオンライン: 部屋を作った人のブラウザが小さなゲームサーバーになり、WebRTCで直接つながる。
 // 最初に相手を見つける時だけ、無料の仲介サービス(PeerJS公式の公開サーバー)を使う。やり取りの形は server/server.js と同じ。
 import '../vendor/peerjs.min.js'; // window.Peer を用意する(PeerJS 1.5.4・MIT)
-const PRE = 'tfwar1-', PROTO = 2;
+const PRE = 'tfwar1-', PROTO = 3;
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', MAX = 4, KILLS = 10, TIME = 420, SKIP = 48 * 1024, now = () => performance.now();
 const fault = (code, m) => Object.assign(new Error(m), { code });
 const rnd = n => { const a = new Uint8Array(n); crypto.getRandomValues(a); return a; };
@@ -47,7 +47,7 @@ export class Hub {
   _team(t) { return this.players.reduce((n, p) => n + (p.team === t), 0); }
   _thr(c, k, n, ms) { const q = (c.th[k] ||= []), t = now(); while (q.length && t - q[0] > ms) q.shift(); if (q.length >= n) return true; q.push(t); return false; }
   _join(c) { if (c.in) return this._sync(); if (this.players.length >= MAX) return this._err(c, 'この部屋は満員です(最大4人)。'); const late = this.state === 'play' && this._adv(); if (this.state !== 'lobby' && !late) return this._err(c, 'この部屋はすでに出撃中です。'); const used = new Set(this.players.map(p => p.name)); let nm = c.base; for (let i = 2; used.has(nm); i++) nm = [...c.base].slice(0, 9).join('') + `(${i})`; c.name = nm; c.ready = false; c.team = this.mode === 'pvp' && this._team(0) > this._team(1) ? 1 : 0; c.in = true; this.players.push(c); this._send(c, { t: 'joined', code: this.code }); this._sync(); if (late) { c.ready = true; this._cast({ t: 'came', p: pub(c) }, c); this._send(c, this._go(true)); } }
-  _adv() { return this.mode === 'coop' && this.mission === 'roam'; } // 一緒に冒険: 途中参加できる
+  _adv() { return this.mode === 'coop' && ROAM.test(this.mission); } // 一緒に冒険: 途中参加できる
   _go(late) { return { t: 'start', mode: this.mode, mission: this.mission, diff: this.diff, seed: new Uint32Array(rnd(4).buffer)[0] % 1e9, host: this.host.id, players: this.players.map(pub), goal: this.goal, time: TIME, late: !!late }; }
   _leave(c) { if (!c.in) return; c.in = false; this.players = this.players.filter(p => p !== c); this._send(c, { t: 'gone' }); if (c === this.host) return this.shutdown('ホストが部屋を閉じました。'); this._cast({ t: 'left', id: c.id, name: c.name }); if (this.mode === 'pvp' && this.state === 'play' && !(this._team(0) && this._team(1))) return this._finish(this._team(0) ? 0 : 1, '相手チームが全員退出しました。'); this._sync(); }
   _finish(win, why, d) { if (this.state !== 'play') return; clearInterval(this.timer); this.state = 'lobby'; for (const p of this.players) p.ready = false; this._cast({ t: 'over', win, score: this.score, why, d }); this._sync(); }
@@ -55,7 +55,10 @@ export class Hub {
   shutdown(m) { if (this.off) return; this.off = true; clearInterval(this.hb); clearInterval(this.timer); const s = JSON.stringify({ t: 'bye', m }); for (const c of this.all) { c.link.onclose = c.link.onmessage = null; if (c !== this.host) { c.link.send(s); c.link.close(); } } this.all.clear(); this.players = []; if (this.onclose) this.onclose(); }
   _recv(c, s) { const t = now(); c.at = t; if (t - c.nt > 1000) { c.nt = t; c.n = 0; } if (++c.n > 300) return; let m; try { m = JSON.parse(s); } catch { return; } if (m && typeof m === 'object' && typeof m.t === 'string' && Object.hasOwn(H, m.t)) try { H[m.t].call(this, c, m); } catch (e) { console.error('hub:' + m.t, e); } }
 }
+const ROAM = /^roam(_[a-z]{1,7})?$/;
 const H = {
+  // 冒険中の惑星移動: 全員に新しい行き先での開始を配り直す
+  travel(c, m) { if (c !== this.host || this.state !== 'play' || !this._adv() || !ROAM.test(String(m.mission)) || this._thr(c, 'travel', 3, 10000)) return; this.mission = String(m.mission); this._sync(); this._cast(this._go()); },
   hello(c, m) { if (m.v !== undefined && m.v !== PROTO) return this._err(c, 'ゲームのバージョンが違います。2人ともページを再読み込みしてください。'); c.base = clean(m.name, 12) || 'PILOT'; if (!c.in) c.name = c.base; this._send(c, { t: 'welcome', id: c.id, v: PROTO }); },
   list(c) { this._send(c, { t: 'list', rooms: [] }); }, create(c) { if (c === this.host) this._join(c); }, join(c) { this._join(c); }, leave(c) { this._leave(c); },
   ready(c, m) { if (c.in && this.state === 'lobby' && c.ready !== !!m.v) { c.ready = !!m.v; this._sync(); } },
