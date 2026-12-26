@@ -1,10 +1,10 @@
 // プレイヤー: キー入力・ロックオン・攻撃・カメラ・コックピット
 import * as THREE from 'three';
 import { G, V, clamp, damp, lerp, rand, angDiff, chance, FORM, FORM_NAME, smooth } from './core.js';
-import { WMAP } from './data.js';
+import { WMAP, FMAP } from './data.js';
 import { MechRig, weaponGeometry } from './mech.js';
 import { GB, mkColors, atlas, rigMaterial } from './geo.js';
-import { makeUnit, wstate, drive, setForm, evade, center, hostile, eff, lowY, topY, breakPart, PARTS_HP, hurt } from './units.js';
+import { makeUnit, wstate, drive, setForm, evade, center, hostile, eff, perkTick, lowY, topY, breakPart, PARTS_HP, hurt } from './units.js';
 import { Combat } from './combat.js';
 import { mech, stats, rigCfg } from './save.js';
 
@@ -25,8 +25,8 @@ export const Input = {
 const _a = V(), _b = V(), _c = V(), _d = V(), X = V(1, 0, 0);
 
 export function spawnPlayer(pos, yaw, team = 0, id) {
-  const m = mech(), st = stats(m), cfg = rigCfg(m), rig = new MechRig({ ...cfg, form: 0, dur: .62 }), ws = m.weapons.map(w => w ? wstate(w, G.save.wlv[w] || 0, 1, G.save.tune[w]) : null);
-  const u = makeUnit({ team, kind: 'player', name: G.settings.name || 'ACE', maxHp: st.hp, maxArmor: st.armor, rig, weapons: ws, yaw, st: { ...st }, wi: Math.max(0, ws.findIndex(Boolean)), ...(id ? { id } : {}) });
+  const m = mech(), st = stats(m), cfg = rigCfg(m), rig = new MechRig({ ...cfg, form: 0, dur: .62 }), ws = m.weapons.map(w => w ? wstate(w, G.save.wlv[w] || 0, 1, G.save.tune[w]) : null), perk = FMAP[m.id].perk || ''; if (perk === 'frost') for (const w of ws) if (w) w.d = { ...w.d, rel: w.d.rel * .75 };
+  const u = makeUnit({ team, kind: 'player', name: G.settings.name || 'ACE', maxHp: st.hp, maxArmor: st.armor, rig, weapons: ws, yaw, st: { ...st }, perk, wi: Math.max(0, ws.findIndex(Boolean)), ...(id ? { id } : {}) });
   rig.dur = .62; u.lockT = 0; u.lock = null; u.lockW = null; u.incoming = 1e9; u.fpv = !!G.fpv; u.pos.copy(pos); const c = Math.max(.35, m.cond ?? 1); u.hp = u.maxHp * c; for (const k in u.pmax) { u.parts[k] = u.pmax[k] * (m.pc[k] ?? 1); if (u.parts[k] <= 0) breakPart(u, k, true); }
   u.rig.addBlade(0xff66cc, 7); selectWeapon(u, u.wi, true); G.player = u; return u;
 }
@@ -92,7 +92,7 @@ export function updatePlayer(dt) {
   // 旋回補助: 地上は常に目標へ正対、戦闘機は手を離しているとき機首を未来位置へ寄せる(攻撃中は上下も)
   if (G.settings.assist && l && !i.turn && act) { const dx = aimP.x - u.pos.x, dz = aimP.z - u.pos.z, d = Math.hypot(dx, dz), a = angDiff(u.yaw, Math.atan2(dx, dz)); if (u.form) { if (Math.abs(a) < 1.9) i.turn = clamp(a * 2.6, -1, 1) * .9 * (d < 15 ? .4 : 1); } else if (Math.abs(a) < .75 && d > 60) { i.turn = clamp(a * 2.2, -1, 1) * (anyF ? .85 : .5); if (anyF && !i.vert && d < 700) i.vert = clamp((aimP.y - u.pos.y) / Math.max(50, d * .5) - Math.sin(u.pitch) * .3, -.7, .7) * (u.pos.y - G.world.height(u.pos.x, u.pos.z) < 24 && aimP.y < u.pos.y ? 0 : 1); } }
   drive(u, dt); Combat.tick(u, dt); u.hitT += dt; u.incoming = Combat.incoming(u); if (u.incoming < 420) { u.wt = (u.wt || 0) - dt; if (u.wt <= 0) { u.wt = clamp(u.incoming / 420, .12, .6); G.audio.sfx('warn', null, .55); } }
-  if (u.hitT > 5 && u.armor < u.maxArmor * .7) u.armor = Math.min(u.maxArmor * .7, u.armor + u.maxArmor * (.05 + .05 * u.anchor) * dt); if (u.hp < u.maxHp * .25) { u.al = (u.al || 0) - dt; if (u.al <= 0) { u.al = 6; G.audio.sfx('alarm', null, .5); G.hud.notice('機体損傷率 危険域', 'warn'); } }
+  perkTick(u, dt); if (u.hitT > 5 && u.armor < u.maxArmor * .7) u.armor = Math.min(u.maxArmor * .7, u.armor + u.maxArmor * (.05 + .05 * u.anchor) * dt); if (u.hp < u.maxHp * .25) { u.al = (u.al || 0) - dt; if (u.al <= 0) { u.al = 6; G.audio.sfx('alarm', null, .5); G.hud.notice('機体損傷率 危険域', 'warn'); } }
   if (!l) { const s = Math.sin(u.yaw), c = Math.cos(u.yaw), p = u.form === 0 ? u.pitch : u.look || 0; aimP.set(u.pos.x + s * Math.cos(p) * 600, u.pos.y + Math.sin(p) * 600 + (u.form ? 4 : 0), u.pos.z + c * Math.cos(p) * 600); } else gimbal(u, w, aimP);
   u.aimPt = (u.aimPt || V()).copy(aimP); u.aim = clamp(Math.atan2(aimP.y - u.pos.y - 2, Math.hypot(aimP.x - u.pos.x, aimP.z - u.pos.z)), -1.1, 1.3); hintT -= dt;
   if (act && u.stun <= 0) {

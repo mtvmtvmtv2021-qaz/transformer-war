@@ -30,6 +30,6 @@ export function stats(m) {
   const k = 1 - .14 * clamp(weight(m) / s.load, 0, 1); s.fly *= k; s.walk *= k; s.quad *= .5 + k * .5; s.hp = Math.round(s.hp); s.armor = Math.round(s.armor); return s;
 }
 import { MARKINGS } from './data.js';
-export function rigCfg(m) { const f = FMAP[m.id], w = m.weapons.map(x => x && WMAP[x]).filter(Boolean), main = w[0] ? w[0].cat : 0, sub = w.filter((x, i) => i > 0 && x.cat !== 7).sort((a, b) => b.wt - a.wt)[0]; return { hero: 1, parts: m.parts, colors: m.colors, pattern: m.pattern, emblem: m.emblem, marking: MARKINGS[m.marking] || '', scale: f.scale, main, sub: sub ? sub.cat : null }; }
+export function rigCfg(m) { const f = FMAP[m.id], w = m.weapons.map(x => x && WMAP[x]).filter(Boolean), main = w[0] ? w[0].cat : 0, sub = w.filter((x, i) => i > 0 && x.cat !== 7).sort((a, b) => b.wt - a.wt)[0]; return { hero: 1, gim: f.gim || '', parts: m.parts, colors: m.colors, pattern: m.pattern, emblem: m.emblem, marking: MARKINGS[m.marking] || '', scale: f.scale, main, sub: sub ? sub.cat : null }; }
 export const repairCost = m => Math.round((1 - m.cond) * 1200 + Object.values(m.pc).filter(v => v <= 0).length * 150);
 export { FRAMES };

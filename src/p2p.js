@@ -1,7 +1,7 @@
 // サーバー不要のオンライン: 部屋を作った人のブラウザが小さなゲームサーバーになり、WebRTCで直接つながる。
 // 最初に相手を見つける時だけ、無料の仲介サービス(PeerJS公式の公開サーバー)を使う。やり取りの形は server/server.js と同じ。
 import '../vendor/peerjs.min.js'; // window.Peer を用意する(PeerJS 1.5.4・MIT)
-const PRE = 'tfwar1-', PROTO = 3;
+const PRE = 'tfwar1-', PROTO = 4;
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', MAX = 4, KILLS = 10, TIME = 420, SKIP = 48 * 1024, now = () => performance.now();
 const fault = (code, m) => Object.assign(new Error(m), { code });
 const rnd = n => { const a = new Uint8Array(n); crypto.getRandomValues(a); return a; };

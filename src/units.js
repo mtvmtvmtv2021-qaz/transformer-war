@@ -142,6 +142,9 @@ export function unitFx(u, dt) {
 // --- ダメージ ---
 export function hurt(u, dmg, src, pos, o = {}) {
   if (u.dead || u.invuln || dmg <= 0) return false; if (src && src.team === u.team) return false; const mine = src && src === G.player; if (u.wp && !o.part) { const w = wpAt(u, pos, o); if (w) o.part = 'w' + w.i; }
+  if (mine) { // 機体の特技(攻撃側)
+    const k = src.perk; if (k === 'back' && !u.isStatic && Math.abs(angDiff(u.yaw, Math.atan2(src.pos.x - u.pos.x, src.pos.z - u.pos.z))) > 1.9) dmg *= 1.3; else if (k === 'maw' && u.hp < u.maxHp * .5) dmg *= 1.25; else if (k === 'breaker' && u.rig && !u.rig.isMech && !u.boss) dmg *= 1.4; else if (k === 'iai' && o.melee) src.armor = Math.min(src.maxArmor, src.armor + src.maxArmor * .04);
+  }
   if (!u.local) { if (mine && G.net) { G.net.hit(u, dmg, o.part, o); if (u.rig) u.rig.flash = .16; G.hud.hitMark(false); } return true; }
   if (src && !src.local) return netDamage(u, dmg, src, pos, o); return apply(u, dmg, src, pos, o);
 }
@@ -155,13 +158,21 @@ export function apply(u, dmg, src, pos, o = {}) {
   if (u.dead) return false; if (u.fav && src && src.kind === 'ally') dmg = Math.min(dmg, Math.max(0, u.hp + u.armor - u.maxHp * .35)); const pl = u === G.player; if (pl && src && G.mission && G.mission.pr) dmg = Math.min(dmg * (u.hp < u.maxHp * .47 ? .4 : 1), u.maxHp * .1); if (u.iv > 0) { justDodge(u, src); return false; } if (u.shieldBy && u.shieldBy()) { G.fx.flash(u.pos, u.r * 1.1, 0xb060ff, .15, 1.1); return true; }
   if (u.form === FORM.QUAD && !u.boss) dmg *= u.team === 0 ? .74 - .12 * u.anchor : .9; if (u.guard > 0) dmg *= .55; if (u.down > 0) dmg *= 1.5;
   if (u.kind === 'heavy' && src && src.pos) { const a = Math.abs(angDiff(u.yaw, Math.atan2(src.pos.x - u.pos.x, src.pos.z - u.pos.z))); if (a < 1) { dmg *= .62; if (pos && src === G.player) G.fx.spark(pos, 3, 0xdfe8ff, 16, .3); } else if (a > 2.1) { dmg *= 1.6; if (src === G.player && !(u.bkT > G.time)) { u.bkT = G.time + 2; G.hud.pop('背面直撃'); } } }
+  if (pl && u.perk === 'shell' && u.form === FORM.QUAD) dmg *= .75;
   if (u.dr) dmg *= u.dr; let w = null; if (u.wp && o.part && o.part[0] === 'w') { w = u.wp[+o.part.slice(1)]; if (w && !w.broken && w.open) { dmg *= w.d.k || 1.6; w.hp -= dmg; w.hitT = G.time; } else w = null; }
   const a = Math.min(u.armor, dmg * .65); u.armor -= a; const h = dmg - a; u.hp -= h; u.hitT = 0; u.lastHit = src; u.dodge = true; if (u.rig) u.rig.flash = u === G.player ? .05 : w ? .2 : .11; u.flinch = Math.min(1, u.flinch + dmg / (u.maxHp * .12));
   if (u.rig && u.rig.isMech && !u.boss) { let k = o.part; if (!k) { const y = pos ? (pos.y - lowY(u)) / Math.max(1, topY(u) - lowY(u)) : .5, r = Math.random(); k = u.form === 0 ? (r < .4 ? 'wings' : r < .75 ? 'engine' : r < .85 ? 'legs' : null) : y > .82 ? (r < .6 ? 'head' : null) : y > .45 ? (r < .3 ? 'armL' : r < .6 ? 'armR' : r < .75 ? 'wings' : null) : r < .7 ? 'legs' : r < .85 ? 'engine' : null; } if (k && !u.pbroken[k] && u.pmax[k]) { u.parts[k] -= dmg * (pl ? .42 : .55); if (u.parts[k] <= 0) breakPart(u, k); } }
   // よろけと吹き飛ばし
   if (!pl && !u.boss && !u.isStatic && u.team === 1) { u.stg += dmg / u.maxHp * 100 * (o.melee ? 1.5 : o.blast ? 1.15 : .55); if (u.stg > (u.ace ? 60 : u.kind === 'heavy' ? 52 : 36) && u.stun <= 0) { u.stg = 0; knockDown(u, u.ace ? .6 : .95); } if (o.kb && src && src.pos) { const dx = u.pos.x - src.pos.x, dz = u.pos.z - src.pos.z, l = Math.hypot(dx, dz) || 1, k = o.kb / (u.kind === 'heavy' ? 2.2 : 1) / Math.max(1, u.scale); u.vel.x = dx / l * k; u.vel.z = dz / l * k; if (u.form !== 0 && u.form !== 3) { u.vel.y = Math.max(u.vel.y, k * .22); u.ground = false; } u.kbT = .35; } }
   if (pl) { G.shake = Math.max(G.shake, clamp(dmg / 150, .14, .95)); G.hitK = Math.min(1, (G.hitK || 0) + dmg / 140); G.audio.sfx(u.armor > 0 ? 'armor' : 'hit', null, .9); G.audio.sfx('hit', null, clamp(dmg / 70, .3, 1)); G.hud.hurt(src ? src.pos : pos, dmg); u.dmgTaken = (u.dmgTaken || 0) + dmg; } else if (src === G.player) { G.hud.hitMark(u.hp <= 0, !!w); G.audio.sfx('mark', null, w ? 1.2 : .8); G.stats && (G.stats.dmg = (G.stats.dmg || 0) + dmg); }
-  if (w && w.hp <= 0 && u.hp > 0) breakWeak(u, w); if (u.hp <= 0) kill(u, src); return true;
+  if (w && w.hp <= 0 && u.hp > 0) breakWeak(u, w); if (pl && u.hp <= 0 && u.perk === 'rebirth' && !u.reborn) { u.reborn = true; u.hp = u.maxHp * .4; u.armor = Math.max(u.armor, u.maxArmor * .4); u.iv = Math.max(u.iv, 2.2); center(u, _v); G.fx.explode(_v, 16, false); G.fx.ring(_v, 60, 0xffa030, .9); G.fx.flash(_v, 22, 0xffc060, .5, 2); G.audio.sfx('boomL', u.pos, 1.4); G.hud.banner('不死鳥 復活', 'REBIRTH', 'boss'); return true; }
+  if (u.hp <= 0) kill(u, src); return true;
+}
+// 機体の特技(回復系)。自分の端末が持つ味方だけを回復させるので、オンラインでも二重にならない
+export function perkTick(p, dt) {
+  const cap = (u, h, a) => { if (u.hp < u.maxHp) u.hp = Math.min(u.maxHp, u.hp + u.maxHp * h * dt); if (u.armor < u.maxArmor) u.armor = Math.min(u.maxArmor, u.armor + u.maxArmor * a * dt); };
+  if (p.perk === 'moon' && p.hitT > 3) cap(p, 0, .09); if (p.perk === 'sea' && G.world.wet(p.pos.x, p.pos.z) && p.pos.y - G.world.height(p.pos.x, p.pos.z) < 60) { cap(p, .018, .03); if (chance(dt * 8)) { center(p, _v); G.fx.trail(_v, 0x60e8ff, 1.2, .5); } }
+  for (const h of G.units) { if (h.perk !== 'aid' || h.dead || h.team !== p.team) continue; for (const u of G.units) if (u.local && !u.dead && u.team === h.team && !u.isStatic && Math.hypot(u.pos.x - h.pos.x, u.pos.z - h.pos.z) < 220) cap(u, .008, 0); break; }
 }
 // 弱点破壊: 大爆発+ダウン。以後その部位の攻撃は使えない(boss.jsがonWeakで参照)
 export function breakWeak(u, w, quiet) { if (w.broken) return; w.broken = true; w.hp = 0; w.pos.y += 0; G.fx.explode(w.pos, clamp(w.r * 3.4, 14, 34)); G.audio.sfx('break', w.pos, 1.6); for (let i = 0; i < 6; i++) G.fx.chunk(w.pos, 14, [.22, .2, .22], rand(1, 3)); if (quiet) return; G.shake = Math.max(G.shake, .8); if (!online()) { G.slow = .3; G.later(.12, () => { G.slow = 1; }); } G.hud.pop(`${w.name} 破壊`); if (u.local) { if (u.ai) u.ai.brokeW = w; if (w.d.stun) knockDown(u, w.d.stun); u.hp = Math.max(1, u.hp - u.maxHp * .03); if (online() && G.net.isHost) G.net.ev({ k: 'wp', s: u.id, i: w.i }); } }

@@ -13,7 +13,7 @@ import { planetOf, roamId } from './planets.js';
 import { openRoom, enterRoom, newCode, QUICK, supported } from './p2p.js';
 
 export const PID = 1e6;                         // プレイヤー機のユニットid = PID + 接続番号(main.js と共通)
-const PROTO = 3, CONNECT_MS = 3000, DEAD_MS = 9000, PING_MS = 2000;
+const PROTO = 4, CONNECT_MS = 3000, DEAD_MS = 9000, PING_MS = 2000;
 const STATE_MS = 1000 / 15, IDLE_MS = 330, WORLD_MS = 100, KEY_MS = 3000, FLUSH_MS = 33;
 const DELAY = 120, EXTRAP = 250, WARP = 250;    // 補間の遅延 / 外挿の上限(ms) / これ以上の移動は瞬間移動扱い(m)
 const HIT_MAX = 4000, HIT_POOL = 12000, HIT_RATE = 4000, HIT_RANGE = 3200; // hit検証: 1発 / 瞬間 / 毎秒 / 距離
@@ -292,7 +292,7 @@ export class Net {
     this._pose(u, q.tr, dt); u.hidden = !!(o[FLG] & F_HIDE); u.energy = s[16]; u.hp = Math.max(1, s[17]); u.armor = s[18]; u.maxHp = Math.max(1, s[19]); u.maxArmor = s[20]; this._broken(u, s[21]); if (u.wi !== s[22] && u.weapons[s[22]]) this._weapon(u, s[22]); u.lock = s[23] ? unitById(s[23]) || null : null; u.team = q.team;
   }
   _avatar(q) {
-    const m = q.mech, st = stats(m), u = makeUnit({ id: PID + q.id, team: q.team, kind: 'remote', name: q.name, maxHp: st.hp, maxArmor: st.armor, rig: new MechRig({ ...rigCfg(m), form: q.s[14] }), weapons: m.weapons.map(w => w ? wstate(w) : null), st, local: false, remote: true, wi: -1 }), w = u.weapons.find(w => w && w.d.kind === 'melee');
+    const m = q.mech, st = stats(m), u = makeUnit({ id: PID + q.id, team: q.team, kind: 'remote', name: q.name, maxHp: st.hp, maxArmor: st.armor, rig: new MechRig({ ...rigCfg(m), form: q.s[14] }), weapons: m.weapons.map(w => w ? wstate(w) : null), st, local: false, remote: true, perk: FMAP[m.id].perk || '', wi: -1 }), w = u.weapons.find(w => w && w.d.kind === 'melee');
     u.pid_ = q.id; u.rig.addBlade(w ? w.d.col : 0xff66cc, w ? w.d.range * .45 : 7); for (let i = 0; i < PARTS.length; i++) if (q.s[21] >> i & 1) breakPart(u, PARTS[i], true); return u;
   }
   _weapon(u, i) { u.wi = i; const w = u.weapons[i], b = u.weapons.filter((x, j) => x && j !== i && x.d.cat !== 7).sort((x, y) => y.d.wt - x.d.wt)[0]; u.rig.setWeapon(w.d.cat, b ? b.d.cat : null); }

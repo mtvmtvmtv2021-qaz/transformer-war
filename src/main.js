@@ -1,7 +1,7 @@
 // TRANSFORMER WAR — 起動・ゲームループ・画面遷移
 import * as THREE from 'three';
 import { G, QUALITY, DIFF, V, clamp, damp, rand, chance, wrap, near, HALF, WORLD, fmt } from './core.js';
-import { MMAP, POIS, PIMAP, WMAP } from './data.js';
+import { MMAP, POIS, PIMAP, WMAP, FMAP } from './data.js';
 import { PLMAP, planetOf } from './planets.js';
 import { World } from './world.js';
 import { FX } from './fx.js';
@@ -14,7 +14,7 @@ import { Net } from './net.js';
 import { Combat } from './combat.js';
 import { removeUnit, spawnAlly, syncRig, unitFx, kill, lowY, setForm, spawnEnemy, spawnBoss, hurt, makeUnit } from './units.js';
 import { aiUpdate, initAI, clearTokens } from './ai.js';
-import { Mission, Roam, Versus, grant, freeMission, dropAt, updateDrops, clearDrops, shiftDrops } from './mission.js';
+import { Mission, Roam, Versus, grant, freeMission, dropAt, updateDrops, clearDrops, shiftDrops, grantFreed } from './mission.js';
 import { ACTIONS, Input, bindKeys, spawnPlayer, updatePlayer, updateCamera, resetCam, shiftCam, playerAction, storeCondition, initCockpit, cockSet, endLaunch } from './player.js';
 import { Saves, newSave, mech, fix } from './save.js';
 
@@ -70,7 +70,7 @@ let lastId = null, lastDef = null;
 let launched = null;
 G.game = {
   newGame(d, temp) { G.save = newSave(d); G.diff = DIFF[d]; if (!temp) this.save('auto'); G.base.refreshMech(null); },
-  load(n) { const s = Saves.read(n); if (!s) return false; G.save = s; G.diff = DIFF[s.diff] || DIFF.normal; this.toBase(true); return true; },
+  load(n) { const s = Saves.read(n); if (!s) return false; G.save = s; G.diff = DIFF[s.diff] || DIFF.normal; const got = grantFreed(); this.toBase(true); if (got.length) G.ui.toast(`解放した惑星の機体を入手: ${got.map(f => f.name).join('、')}`); return true; },
   save(n) { if (!G.save) return false; G.save.tod = G.tod; const ok = Saves.write(n, G.save); return ok; },
   // missionId: 'm1'など / 'f_base'等の自由任務 / null=自由探索
   sortie(id, o = {}) {
@@ -152,7 +152,7 @@ function pollPad(dt) {
 addEventListener('keyup', e => { Input.release(e.code); }); addEventListener('blur', () => { Input.clear(); if (G.mode === 'play' && !G.paused && !G.ui.isOpen && !(G.net && G.net.playing) && !G.hud.mapOpen && !window.TW.noBlur) { G.paused = true; G.ui.open('pause', {}); } }); addEventListener('pointerdown', () => G.audio.start()); addEventListener('beforeunload', () => { if (G.save && G.mode === 'play') { storeCondition(); G.game.save('auto'); } });
 setInterval(() => { if (G.save && (G.mode === 'play' && !G.paused || G.mode === 'base')) G.game.save('auto'); }, 60000);
 // ---- 起動 ----
-window.TW = { G, THREE, Combat, V, Input, spawnEnemy, spawnBoss, initAI, setForm, kill, hurt, enterPlay, Mission, MMAP, Roam, sim, render, respawn, makeUnit, resetCam, quality(q) { G.settings.quality = q; G.game.applySettings(); }, step(dt = 1 / 30, n = 1) { for (let i = 0; i < n; i++) { G.frame++; render(dt, dt); } }, noBlur: false };
+window.TW = { G, FMAP, THREE, Combat, V, Input, spawnEnemy, spawnBoss, initAI, setForm, kill, hurt, enterPlay, Mission, MMAP, Roam, sim, render, respawn, makeUnit, resetCam, quality(q) { G.settings.quality = q; G.game.applySettings(); }, step(dt = 1 / 30, n = 1) { for (let i = 0; i < n; i++) { G.frame++; render(dt, dt); } }, noBlur: false };
 // 招待リンク(#room=ABCDE)で開いたら、そのまま部屋に入る
 function invited() { const m = /^#room=([a-z0-9]{5})$/i.exec(location.hash); if (!m || G.mode === 'play' || G.net.room) return; try { history.replaceState(null, '', location.pathname + location.search); } catch { } G.ui.online(m[1].toUpperCase()); }
 async function boot() {

@@ -1,6 +1,6 @@
 // ミッション進行・探索中のランダムイベント・報酬
 import { G, DIFF as DIFF_, V, clamp, rand, chance, pick, dist2, wrap, near, TAU, fmt } from './core.js';
-import { PIMAP, MISSIONS, SIDES, MMAP, POIS, BOSSES, ENEMIES, PMAP, WMAP, FMAP, PARTS } from './data.js';
+import { PIMAP, MISSIONS, SIDES, MMAP, POIS, BOSSES, ENEMIES, PMAP, WMAP, FMAP, PARTS, FRAMES } from './data.js';
 import { spawnEnemy, spawnBoss, removeUnit, makeUnit, center, topY, restorePart, kill, hurt, fellTrees } from './units.js';
 import { Combat } from './combat.js';
 import { initAI, clearTokens } from './ai.js';
@@ -201,7 +201,9 @@ export function wayTo(M, p) {
 export const freedN = (id, s = G.save) => { const L = (s.lib || {})[id] || []; return basesOf(PLMAP[id]).filter(o => L.includes(o.id)).length; };
 export const isFreed = (id, s = G.save) => (s.freed || []).includes(id);
 export function markBase(id) { const pl = G.world.pl, L = (G.save.lib ||= {})[pl.id] ||= []; if (pl.lord && basesOf(pl).some(o => o.id === id) && !L.includes(id)) L.push(id); }
-export function markFreed(id) { if (PLMAP[id] && !isFreed(id)) (G.save.freed ||= []).push(id); }
+export function markFreed(id) { if (PLMAP[id] && !isFreed(id)) (G.save.freed ||= []).push(id); for (const f of grantFreed()) G.later(4.5, () => { G.hud.notice(`新しい機体「${f.name}」を入手`, 'good'); G.hud.pop('格納庫で乗り換えできます'); }); }
+// 解放した惑星の機体を渡す(前の版で解放済みのデータにも渡す)
+export function grantFreed() { const s = G.save, o = []; for (const f of FRAMES) if (f.free && isFreed(f.free) && !s.mechs[f.id]) { addFrame(f.id); o.push(f); } return o; }
 export const planetLv = pl => clamp(G.save.done.length + 1 + (pl.danger - 1), 1, 12);
 export function arrive(name) { const pl = G.world.pl; G.level = planetLv(pl); if (online() && pl.id === 'verda') G.hud.banner('一緒に冒険', 'ADVENTURE', 'mission'); else G.hud.banner(pl.id === 'verda' ? '自由探索' : `惑星 ${pl.name}`, pl.id === 'verda' ? 'FREE ROAM' : pl.en, 'mission'); }
 export class Roam {
