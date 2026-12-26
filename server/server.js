@@ -19,7 +19,7 @@ const DIR = path.dirname(fileURLToPath(import.meta.url)), PAGE = path.join(DIR, 
 const num = (v, d) => (v !== undefined && v !== '' && Number.isFinite(+v) ? +v : d);
 const PORT_SET = process.env.PORT !== undefined && process.env.PORT !== '', OPEN = process.argv.includes('--open');
 let port = num(process.env.PORT, 8080);
-const PROTO = 3, MAX_PLAYERS = 4, MAX_TEAM = 2, MAX_CLIENTS = 400, MAX_ROOMS = 200;
+const PROTO = 4, MAX_PLAYERS = 4, MAX_TEAM = 2, MAX_CLIENTS = 400, MAX_ROOMS = 200;
 const MAX_MSG = 64 * 1024, MAX_FRAGS = 256, MAX_SAVE = 512 * 1024, MAX_SAVE_FILES = 5000;
 const PVP_KILLS = num(process.env.PVP_KILLS, 10), PVP_TIME = num(process.env.PVP_TIME, 420), DEATH_GAP = 2000;
 // 1接続あたりの流量上限。通常プレイは毎秒60通・15KB程度なので十分な余裕がある
