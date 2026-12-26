@@ -19,7 +19,7 @@ const DIR = path.dirname(fileURLToPath(import.meta.url)), PAGE = path.join(DIR, 
 const num = (v, d) => (v !== undefined && v !== '' && Number.isFinite(+v) ? +v : d);
 const PORT_SET = process.env.PORT !== undefined && process.env.PORT !== '', OPEN = process.argv.includes('--open');
 let port = num(process.env.PORT, 8080);
-const PROTO = 1, MAX_PLAYERS = 4, MAX_TEAM = 2, MAX_CLIENTS = 400, MAX_ROOMS = 200;
+const PROTO = 2, MAX_PLAYERS = 4, MAX_TEAM = 2, MAX_CLIENTS = 400, MAX_ROOMS = 200;
 const MAX_MSG = 64 * 1024, MAX_FRAGS = 256, MAX_SAVE = 512 * 1024, MAX_SAVE_FILES = 5000;
 const PVP_KILLS = num(process.env.PVP_KILLS, 10), PVP_TIME = num(process.env.PVP_TIME, 420), DEATH_GAP = 2000;
 // 1接続あたりの流量上限。通常プレイは毎秒60通・15KB程度なので十分な余裕がある
@@ -99,6 +99,8 @@ function join(c, r) {
   if (c.room) leave(c); c.ready = false; c.name = uniqueName(r, c.base); c.team = r.mode === 'pvp' && teamN(r, 0) > teamN(r, 1) ? 1 : 0; c.room = r; r.players.push(c);
   send(c, { t: 'joined', code: r.code }); sync(r);
 }
+const adv = r => r.mode === 'coop' && r.mission === 'roam'; // 一緒に冒険: 途中参加できる
+const startMsg = (r, late) => ({ t: 'start', mode: r.mode, mission: r.mission, diff: r.diff, seed: crypto.randomInt(1e9), host: r.host.id, players: r.players.map(pub), goal: PVP_KILLS, time: PVP_TIME, late: !!late });
 function leave(c) {
   const r = c.room; if (!r) return; c.room = null; r.players = r.players.filter(p => p !== c); send(c, { t: 'gone' });
   if (!r.players.length) { clearInterval(r.timer); rooms.delete(r.code); return; }
@@ -118,7 +120,7 @@ const throttle = (c, k, n, ms) => { const q = (c.th[k] ||= []), t = now(); while
 // 受信メッセージの処理。送信者IDは必ずサーバーが付与する
 const H = {
   hello(c, m) { if (m.v !== undefined && m.v !== PROTO) return err(c, 'ゲームとサーバーのバージョンが違います。ページを再読み込みしてください。'); c.base = clean(m.name, 12) || 'PILOT'; if (!c.room) c.name = c.base; send(c, { t: 'welcome', id: c.id, v: PROTO }); },
-  list(c) { const a = []; for (const r of rooms.values()) if (!r.priv && r.state === 'lobby' && r.players.length < MAX_PLAYERS && a.push({ code: r.code, mode: r.mode, n: r.players.length, max: MAX_PLAYERS, host: r.host.name, mission: r.mission, diff: r.diff }) >= 30) break; send(c, { t: 'list', rooms: a }); },
+  list(c) { const a = []; for (const r of rooms.values()) if (!r.priv && (r.state === 'lobby' || adv(r)) && r.players.length < MAX_PLAYERS && a.push({ code: r.code, mode: r.mode, n: r.players.length, max: MAX_PLAYERS, host: r.host.name, mission: r.mission, diff: r.diff }) >= 30) break; send(c, { t: 'list', rooms: a }); },
   create(c, m) {
     if (throttle(c, 'create', 8, 20000)) return err(c, '操作が早すぎます。少し待ってからやり直してください。'); if (rooms.size >= MAX_ROOMS && !(c.room && c.room.players.length === 1)) return err(c, 'サーバーが満員です。');
     if (c.room) leave(c); const r = { code: newCode(), mode: m.mode === 'pvp' ? 'pvp' : 'coop', priv: !!m.priv, host: c, state: 'lobby', players: [], score: [0, 0], mission: 'm1', diff: 'normal', timer: 0, endAt: 0 }; rooms.set(r.code, r); join(c, r);
@@ -126,7 +128,7 @@ const H = {
   join(c, m) {
     const code = clean(m.code, 12).toUpperCase().replace(/[^A-Z0-9]/g, ''), r = rooms.get(code); if (c.room && c.room === r) return sync(r);
     if (!r) { if (throttle(c, 'miss', 10, 30000)) return err(c, '試行回数が多すぎます。30秒ほど待ってください。'); return err(c, '招待コードの部屋が見つかりません。'); }
-    if (r.players.length >= MAX_PLAYERS) return err(c, 'この部屋は満員です(最大4人)。'); if (r.state !== 'lobby') return err(c, 'この部屋はすでに出撃中です。'); join(c, r);
+    if (r.players.length >= MAX_PLAYERS) return err(c, 'この部屋は満員です(最大4人)。'); const late = r.state === 'play' && adv(r); if (r.state !== 'lobby' && !late) return err(c, 'この部屋はすでに出撃中です。'); join(c, r); if (late) { c.ready = true; cast(r, { t: 'came', p: pub(c) }, c); send(c, startMsg(r, true)); }
   },
   leave,
   ready(c, m) { const r = c.room; if (r && r.state === 'lobby' && c.ready !== !!m.v) { c.ready = !!m.v; sync(r); } },
@@ -134,10 +136,10 @@ const H = {
   cfg(c, m) { const k = m.cfg; if (!k || typeof k !== 'object' || Array.isArray(k)) return; const s = JSON.stringify(k); if (s.length > 4000 || s === c.cfgS) return; c.cfg = k; c.cfgS = s; if (c.room) sync(c.room); },
   set(c, m) { const r = c.room; if (!r || r.host !== c || r.state !== 'lobby') return; if (typeof m.mission === 'string' && /^[a-z0-9_]{1,12}$/i.test(m.mission)) r.mission = m.mission; if (['easy', 'normal', 'hard'].includes(m.diff)) r.diff = m.diff; sync(r); },
   start(c) {
-    const r = c.room; if (!r || r.state !== 'lobby') return; if (r.host !== c) return err(c, '出撃できるのはホストだけです。'); if (r.players.some(p => p !== c && !p.ready)) return err(c, '全員の準備完了を待っています。');
+    const r = c.room; if (!r || r.state !== 'lobby') return; if (r.host !== c) return err(c, '出撃できるのはホストだけです。'); if (!adv(r) && r.players.some(p => p !== c && !p.ready)) return err(c, '全員の準備完了を待っています。');
     if (r.mode === 'pvp' && !(teamN(r, 0) && teamN(r, 1))) return err(c, '両チームに1人以上必要です。');
     r.state = 'play'; r.score = [0, 0]; for (const p of r.players) p.diedAt = -1e9; sync(r);
-    cast(r, { t: 'start', mode: r.mode, mission: r.mission, diff: r.diff, seed: crypto.randomInt(1e9), host: r.host.id, players: r.players.map(pub), goal: PVP_KILLS, time: PVP_TIME });
+    cast(r, startMsg(r));
     if (r.mode === 'pvp') { r.endAt = now() + PVP_TIME * 1000; let last = 0; r.timer = setInterval(() => { const l = timeLeft(r); if (l <= 0) return finish(r, leader(r), '制限時間終了'); if (l % 5 === 0 && l !== last) { last = l; cast(r, { t: 'score', score: r.score, left: l }); } }, 500); }
   },
   // 状態(s:各自の機体 / w:ホストの戦場)とイベント(e)の中継。中身(d)には関知しない
