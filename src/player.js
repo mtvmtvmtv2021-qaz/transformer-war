@@ -25,7 +25,7 @@ export const Input = {
 const _a = V(), _b = V(), _c = V(), _d = V(), X = V(1, 0, 0);
 
 export function spawnPlayer(pos, yaw, team = 0, id) {
-  const m = mech(), st = stats(m), cfg = rigCfg(m), rig = new MechRig({ ...cfg, form: 0, dur: .62 }), ws = m.weapons.map(w => w ? wstate(w, G.save.wlv[w] || 0) : null);
+  const m = mech(), st = stats(m), cfg = rigCfg(m), rig = new MechRig({ ...cfg, form: 0, dur: .62 }), ws = m.weapons.map(w => w ? wstate(w, G.save.wlv[w] || 0, 1, G.save.tune[w]) : null);
   const u = makeUnit({ team, kind: 'player', name: G.settings.name || 'ACE', maxHp: st.hp, maxArmor: st.armor, rig, weapons: ws, yaw, st: { ...st }, wi: Math.max(0, ws.findIndex(Boolean)), ...(id ? { id } : {}) });
   rig.dur = .62; u.lockT = 0; u.lock = null; u.lockW = null; u.incoming = 1e9; u.fpv = !!G.fpv; u.pos.copy(pos); const c = Math.max(.35, m.cond ?? 1); u.hp = u.maxHp * c; for (const k in u.pmax) { u.parts[k] = u.pmax[k] * (m.pc[k] ?? 1); if (u.parts[k] <= 0) breakPart(u, k, true); }
   u.rig.addBlade(0xff66cc, 7); selectWeapon(u, u.wi, true); G.player = u; return u;

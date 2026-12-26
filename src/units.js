@@ -2,11 +2,12 @@
 import * as THREE from 'three';
 import { G, V, clamp, lerp, damp, approach, angDiff, rand, chance, dist3, FORM, TAU } from './core.js';
 import { WMAP, ENEMIES, BOSSES, FMAP, PIMAP } from './data.js';
+import { tuned } from './tune.js';
 import { MechRig, VehRig, EMPIRE, EMPIRE_AIR, EMPIRE_HEAVY, EMPIRE_ACE } from './mech.js';
 let uid = 1; const _v = V(), _w = V(), _x = V();
 export const PARTS_HP = { head: .2, armL: .24, armR: .26, legs: .4, wings: .3, engine: .3 };
 export const PART_NAME = { head: '頭部', armL: '左腕', armR: '右腕', legs: '脚部', wings: '翼', engine: 'エンジン' };
-export const wstate = (id, lv = 0, dm = 1) => { const d = WMAP[id]; return { id, d, dmg: d.dmg * (1 + lv * .1) * dm, ammo: d.mag, res: d.res, cd: 0, rel: 0, lv }; };
+export const wstate = (id, lv = 0, dm = 1, tn) => { const d = tuned(id, tn); return { id, d, dmg: d.dmg * (1 + lv * .1) * dm, ammo: d.mag, res: d.res, cd: 0, rel: 0, lv }; };
 const online = () => !!(G.net && G.net.playing);
 export function makeUnit(o) {
   const u = {

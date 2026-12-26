@@ -2,6 +2,7 @@
 // ビルダーは「ボーン番号・頂点色・縁からの距離・実寸UV・材質・AO」を頂点へ焼き込み、1ドローコールで描けるようにする
 import * as THREE from 'three';
 import { G } from './core.js';
+import { part } from './parts.js';
 // アトラスは 4x4。左下 2x2 (8,9,12,13) は迷彩専用の連続領域
 export const TILE = { PANEL: 0, PAINT: 1, EMBLEM: 2, MARK: 3, PLAIN: 4, VENT: 5, GLASS: 6, TREAD: 7, WARN: 10, CODE: 11, STRIPE: 14, CREST: 15 };
 const FACES = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
@@ -23,7 +24,7 @@ export class GB {
   // detail: true/false(旧仕様) または 0..2(LOW/MEDIUM/HIGH)。den: 巨大メカで模様の密度を上げる倍率
   constructor(colors, detail = true, den = 1) {
     this.colors = colors; this.lv = detail === true ? 1 : detail === false ? 0 : detail; this.detail = this.lv > 0; this.den = den;
-    this.pos = []; this.col = []; this.uv = []; this.bone = []; this.idx = []; this.nor = []; this.edge = []; this.duv = []; this.mat = []; this.pid = []; this.prims = [];
+    this.pos = []; this.col = []; this.uv = []; this.bone = []; this.idx = []; this.nor = []; this.edge = []; this.duv = []; this.mat = []; this.pid = []; this.bao = []; this.prims = [];
     this.mirror = false; this.b = 0; this.T = null; this.ox = 0; this.oy = 0;
   }
   bone_(i, mirror = false) { this.b = i; this.mirror = mirror; return this; }
@@ -124,6 +125,18 @@ export class GB {
     const tri = n <= 4 ? null : THREE.ShapeUtils.triangulateShape(ins.map(q => new THREE.Vector2(q[0], q[1])), []), side = (g, fl, cc) => { const t = cc === 'P' ? 1 : 4; if (!tri) this._face(ins.map((_, i) => g(i)), null, cc, t, { flip: fl, noe: 1 }); else for (const r of tri) this._face(r.map(g), null, cc, t, { flip: fl, noe: 1 }); };
     side(top, flip, o.top || col); if (!o.nb) side(bot, !flip, o.bot || col); return this._end();
   }
+  // Blenderで作った部品を置く。o: x,y,z 位置 / s:[sx,sy,sz] 拡縮 / r 回転(度) / map:{元の色:置き換える色}
+  mesh(name, o = {}) {
+    const M = part(name, o.lv ?? this.mlv ?? this.lv), S = o.s || [1, 1, 1], m = this.mirror ? -1 : 1, dn = this.den, seen = new Map(), v = new THREE.Vector3(), V = [], F = []; this._begin(o.x || 0, o.y || 0, o.z || 0, o.r); const T = this.T, pid = this.prims.length;
+    for (let i = 0; i < M.n; i++) { V.push(this._w([M.pos[i * 3] * S[0], M.pos[i * 3 + 1] * S[1], M.pos[i * 3 + 2] * S[2]])); v.set(M.nor[i * 3] / S[0], M.nor[i * 3 + 1] / S[1], M.nor[i * 3 + 2] / S[2]).normalize(); if (T.q) v.applyQuaternion(T.q); F.push([v.x, v.y, v.z]); }
+    for (let t = 0; t < M.idx.length; t += 3) {
+      const I = [M.idx[t], M.idx[t + 1], M.idx[t + 2]], n = cross(sub(V[I[1]], V[I[0]]), sub(V[I[2]], V[I[0]])), ax = Math.abs(n[0]), ay = Math.abs(n[1]), az = Math.abs(n[2]), U = ax > ay && ax > az ? 2 : 0, W = ay >= ax && ay > az ? 2 : 1;
+      this._tri(...I.map(i => { const k = i * 9 + U * 3 + W; let j = seen.get(k); if (j !== undefined) return j; seen.set(k, j = this.pos.length / 3); const p = V[i], q = F[i], cl = o.map && o.map[M.col[i]] || M.col[i], c = this.colors[cl] || this.colors.P, em = Math.max(c.r, c.g, c.b) > 1.05 ? 1 : 0, e = M.bev[i] ? 0 : FAR;
+        this.pos.push(p[0] * m, p[1], p[2]); this.nor.push(q[0] * m, q[1], q[2]); this.col.push(c.r, c.g, c.b); this.bone.push(this.b); this.pid.push(pid); this.edge.push(e, FAR, FAR, FAR); this.mat.push(1, GLOSS[cl] ?? .3, em, 0); this.bao[j] = .3 + .7 * M.ao[i]; this.duv.push(p[U] * dn / 4 + this.ox, p[W] * dn / 4 + this.oy);
+        if (cl === 'P') this.uv.push(Math.min(.985, Math.max(.015, p[U] * m / 8 * dn + .5)) / 2, Math.min(.985, Math.max(.015, p[W] / 8 * dn + .5)) / 2); else this.uv.push((TILE.PLAIN % 4 + .5) / 4, 1 - (Math.floor(TILE.PLAIN / 4) + .5) / 4); return j; }));
+    }
+    return this._end(0, false);
+  }
   // 折れ線に沿った配管
   pipe(pts, r, col = 'M', n = 5) {
     this._begin(0, 0, 0); let pr = null; const up = new THREE.Vector3(), d = new THREE.Vector3(), a = new THREE.Vector3(), c = new THREE.Vector3();
@@ -141,7 +154,7 @@ export class GB {
     for (let i = 0; i < this.pid.length; i++) {
       const L = by[this.bone[i]]; if (!L || this.mat[i * 4 + 2]) continue; const me = this.pid[i]; let o = 0;
       for (let k = 0; k < S.length; k++) { const d = S[k][0] / this.den * (this.den > 1 ? 1.6 : 1), x = P[i * 3] + N[i * 3] * d, y = P[i * 3 + 1] + N[i * 3 + 1] * d - d * .12, z = P[i * 3 + 2] + N[i * 3 + 2] * d; for (const q of L) { if (q === me) continue; const p = this.prims[q]; v.set(x * p.m - p.x, y - p.y, z - p.z); if (p.q) v.applyQuaternion(p.q); if (Math.abs(v.x - p.c[0]) < p.h[0] && Math.abs(v.y - p.c[1]) < p.h[1] && Math.abs(v.z - p.c[2]) < p.h[2]) { o += S[k][1]; break; } } }
-      if (N[i * 3 + 1] < -.5) o += .1; this.mat[i * 4] = Math.max(.32, 1 - o * 1.35);
+      if (N[i * 3 + 1] < -.5) o += .1; this.mat[i * 4] = Math.max(.32, (1 - o * 1.35 * (this.bao[i] === undefined ? 1 : .4)) * (this.bao[i] ?? 1));
     }
   }
   // 他の部品の内側に完全に埋まった三角形を捨てる(箱を0.74倍に縮めて安全側に判定)

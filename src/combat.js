@@ -1,4 +1,5 @@
 // 弾・誘導弾・ビーム・格闘・範囲攻撃・攻撃予告。JSON化できるイベントとして扱い、オンラインでも同じ攻撃を再現する
+import { tuned } from './tune.js';
 import { G, V, clamp, lerp, rand, chance, near, damp, angDiff, smooth, FORM } from './core.js';
 import { WMAP } from './data.js';
 import { hurt, center, lowY, topY, hostile, onDodge, breakWeak, updateWrecks, clearWrecks } from './units.js';
@@ -40,7 +41,7 @@ export const Combat = {
     const sp = (d.spread + (u.pbroken.armR ? .03 : 0)) * (u.form === FORM.QUAD ? 1 - .7 * (u.anchor || 0) : 1); if (u.pbroken.armR && !['missile', 'rocket', 'shell'].includes(d.kind)) dm *= .7;
     u.rig.muzzle(_m); if (!isFinite(_m.x) || Math.hypot(_m.x - u.pos.x, _m.z - u.pos.z) > 30 + u.r * 2) { _m.copy(u.pos); _m.y += 2; } if (u.isStatic && u.rig.tur) _m.y += .4;
     _d.subVectors(aim, _m).normalize(); if (me && u.form === 1 && G.world.solid(_m.x, _m.y, _m.z)) { center(u, _m); _d.subVectors(aim, _m).normalize(); } const o = [+_m.x.toFixed(1), +_m.y.toFixed(1), +_m.z.toFixed(1)], X = _d.x, Y = _d.y, Z = _d.z;
-    for (let i = 0; i < d.n; i++) { let dx = X, dy = Y, dz = Z; if (d.kind === 'missile') { const a = i / d.n * 6.28 + .4, s = d.n > 1 ? .62 : .1; const lx = Math.cos(u.yaw), lz = -Math.sin(u.yaw); dx += lx * Math.cos(a) * s; dz += lz * Math.cos(a) * s; dy += .22 + Math.abs(Math.sin(a)) * s; } else if (sp) { dx += rand(-sp, sp); dy += rand(-sp, sp); dz += rand(-sp, sp); } this.emit({ k: 'p', w: d.id, o, d: [+dx.toFixed(4), +dy.toFixed(4), +dz.toFixed(4)], s: u.id, t: tgt ? tgt.id : 0, dm: Math.round(dm), tm: u.team }, u); }
+    for (let i = 0; i < d.n; i++) { let dx = X, dy = Y, dz = Z; if (d.kind === 'missile') { const a = i / d.n * 6.28 + .4, s = d.n > 1 ? .62 : .1; const lx = Math.cos(u.yaw), lz = -Math.sin(u.yaw); dx += lx * Math.cos(a) * s; dz += lz * Math.cos(a) * s; dy += .22 + Math.abs(Math.sin(a)) * s; } else if (sp) { dx += rand(-sp, sp); dy += rand(-sp, sp); dz += rand(-sp, sp); } this.emit({ k: 'p', w: d.id, o, d: [+dx.toFixed(4), +dy.toFixed(4), +dz.toFixed(4)], s: u.id, t: tgt ? tgt.id : 0, dm: Math.round(dm), tm: u.team, ...(d.tu ? { tu: d.tu } : null) }, u); }
     if (w.ammo <= 0 && (w.res !== 0)) this.reload(u, w);
     if (me) { const an = 1 - (u.anchor || 0) * .85, k = d.kind === 'missile' ? .25 : clamp(d.dmg * d.n / 190, .05, 1); G.kick = Math.min(1.2, (G.kick || 0) + k * an); G.shake = Math.max(G.shake, k * .5 * an + .05); if (big && d.rps < 4) { const r = u.form === 0 ? 0 : (u.form === 1 ? 15 : 7) * an * k; u.vel.x -= X * r; u.vel.z -= Z * r; if (u.ground) G.fx.dust(u.pos.x, lowY(u), u.pos.z, 4, 2.6); } } return true;
   },
@@ -61,7 +62,7 @@ export const Combat = {
   run(e, remote) {
     const ow = unitById(e.s), P = G.player ? G.player.pos : null; if (remote && e.o && P) { e.o[0] = near(e.o[0], P.x); e.o[2] = near(e.o[2], P.z); } if (remote && e.x !== undefined && P) { e.x = near(e.x, P.x); e.z = near(e.z, P.z); } const F = G.fx, S = (n, p, k) => G.audio.sfx(n, p, k);
     if (e.k === 'p') {
-      const d = WMAP[e.w]; if (!d) return; const src = ow || { id: e.s, team: e.tm, pos: V(e.o[0], e.o[1], e.o[2]), local: !remote, remote: remote && e.tm === 0, dead: true }; _a.set(e.o[0], e.o[1], e.o[2]); if (d.kind === 'beam') return this._beam(d, src, _a.clone(), e, remote); this._proj(d, src, e); const gun = d.cat === 2; G.audio.weapon(d, _a, ow === G.player ? .55 : .8, e.tm === 1);
+      const d = e.tu ? tuned(e.w, e.tu) : WMAP[e.w]; if (!d) return; const src = ow || { id: e.s, team: e.tm, pos: V(e.o[0], e.o[1], e.o[2]), local: !remote, remote: remote && e.tm === 0, dead: true }; _a.set(e.o[0], e.o[1], e.o[2]); if (d.kind === 'beam') return this._beam(d, src, _a.clone(), e, remote); this._proj(d, src, e); const gun = d.cat === 2; G.audio.weapon(d, _a, ow === G.player ? .55 : .8, e.tm === 1);
       _k.set(e.d[0], e.d[1], e.d[2]); if (d.kind === 'missile') { if (chance(.5)) F.smoke(_a, 1.6, .5, .6, 1); } else if (F.muzzle && (ow === G.player || chance(.6))) F.muzzle(_a, _k, d.kind === 'bolt' ? (gun ? .7 : 1) * (d.size || 1) : 2.4, d.col); else F.flash(_a, d.kind === 'bolt' ? .9 * (d.size || 1) : 2.4, d.col, .07, 1.2);
     }
     else if (e.k === 'sw') { haz.push({ ...e, cr: 4, hit: new Set() }); S('quake', { x: e.x, y: e.y, z: e.z }, 1.6); G.shake = Math.max(G.shake, .5); }

@@ -221,7 +221,7 @@ export class Net {
   // ---- 戦闘イベント ----
   ev(e) {
     if (!this.playing || this.mute) return; const I = v => int(v * 10); let a;
-    if (e.k === 'p') { const l = Math.hypot(e.d[0], e.d[1], e.d[2]) || 1; a = ['p', e.w, I(wrap(e.o[0])), I(e.o[1]), I(wrap(e.o[2])), int(e.d[0] / l * 5000), int(e.d[1] / l * 5000), int(e.d[2] / l * 5000), e.s, e.t || 0, int(e.dm), e.tm]; }
+    if (e.k === 'p') { const l = Math.hypot(e.d[0], e.d[1], e.d[2]) || 1; a = ['p', e.w, I(wrap(e.o[0])), I(e.o[1]), I(wrap(e.o[2])), int(e.d[0] / l * 5000), int(e.d[1] / l * 5000), int(e.d[2] / l * 5000), e.s, e.t || 0, int(e.dm), e.tm]; if (e.tu) a.push(e.tu); }
     else if (e.k === 'sl_') { a = ['l', e.s]; const x = {}; let n = 0; for (const k in e) if (k !== 'k' && k !== 's') { x[k] = e[k]; n++; } if (n) a.push(x); }
     else if (e.k === 'die') { if (e.id > PID) return; const u = unitById(e.id), m = G.mission, by = u && u.lastHit; a = ['d', e.id, I(wrap(e.x)), I(e.y), I(wrap(e.z)), by && by.id > PID ? by.id : 0, m && m.state !== 'active' && !(u && u.boss) ? 1 : 0]; }
     else { const o = {}; for (const k in e) o[k] = typeof e[k] === 'number' ? Math.round((k === 'x' || k === 'z' ? wrap(e[k]) : e[k]) * 100) / 100 : e[k]; a = ['o', o]; } this.out.push(a);
@@ -245,7 +245,7 @@ export class Net {
     const k = a[0], host = this.info.mode === 'coop' && q.id === this.info.host, mine = id => id === PID + q.id || host && id > 0 && id < PID;
     if (k === 'p') {
       if (late || !own(WMAP, a[1]) || !mine(a[8])) return; for (let i = 2; i < 12; i++) if (!fin(a[i])) return; const u = unitById(a[8]); if (!u && a[8] > PID) return; if (u && u.rig) u.rig.fire = 1;
-      Combat.run({ k: 'p', w: a[1], o: [a[2] / 10, a[3] / 10, a[4] / 10], d: [a[5] / 5000, a[6] / 5000, a[7] / 5000], s: a[8], t: a[9], dm: clamp(a[10], 0, HIT_MAX), tm: a[8] > PID ? q.team : a[11] ? 1 : 0 }, true);
+      Combat.run({ k: 'p', w: a[1], o: [a[2] / 10, a[3] / 10, a[4] / 10], d: [a[5] / 5000, a[6] / 5000, a[7] / 5000], s: a[8], t: a[9], dm: clamp(a[10], 0, HIT_MAX), tm: a[8] > PID ? q.team : a[11] ? 1 : 0, tu: a[8] > PID && typeof a[12] === 'string' && a[12].length < 32 ? a[12] : undefined }, true);
     } else if (k === 'l') { // 斬撃は相手の機体に再現させる。敵の斬撃は、ここで自機への命中も判定される
       if (late || !mine(a[1])) return; const u = unitById(a[1]), w = u && u.weapons.find(w => w && w.d.kind === 'melee'); if (!u || u.dead) return; if (!w || !u.rig.isMech) { u.rig.slash = 1; return; } this.mute = true; try { Combat.slash(u, w, null); } finally { this.mute = false; }
     } else if (k === 'd') { if (host && fin(a[1])) this._die(a[1], a[5], !!a[6], a); }
