@@ -1,13 +1,13 @@
 // サーバー不要のオンライン: 部屋を作った人のブラウザが小さなゲームサーバーになり、WebRTCで直接つながる。
 // 最初に相手を見つける時だけ、無料の仲介サービス(PeerJS公式の公開サーバー)を使う。やり取りの形は server/server.js と同じ。
 import '../vendor/peerjs.min.js'; // window.Peer を用意する(PeerJS 1.5.4・MIT)
-const PRE = 'tfwar1-', PROTO = 1;
+const PRE = 'tfwar1-', PROTO = 2;
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', MAX = 4, KILLS = 10, TIME = 420, SKIP = 48 * 1024, now = () => performance.now();
 const fault = (code, m) => Object.assign(new Error(m), { code });
 const rnd = n => { const a = new Uint8Array(n); crypto.getRandomValues(a); return a; };
 export const newCode = () => Array.from(rnd(5), b => ALPHA[b & 31]).join('');
 // 「すぐに遊ぶ」で使う決まった部屋番号。先に開いた人がホストになる
-export const QUICK = { coop: [1, 2, 3, 4, 5, 6].map(i => 'COOP' + i), pvp: [1, 2, 3, 4, 5, 6].map(i => 'DUEL' + i) };
+export const QUICK = { coop: [1, 2, 3, 4, 5, 6].map(i => 'COOP' + i), pvp: [1, 2, 3, 4, 5, 6].map(i => 'DUEL' + i), roam: [1, 2, 3, 4, 5, 6].map(i => 'TRIP' + i) };
 export const supported = () => typeof RTCPeerConnection === 'function' && typeof window.Peer === 'function';
 
 // ---------------------------------------------------------------- 仲介サービスとの接続(相手探しだけに使う)
@@ -46,7 +46,9 @@ export class Hub {
   _sync() { this._cast({ t: 'room', room: { code: this.code, mode: this.mode, priv: this.priv, host: this.host.id, state: this.state, mission: this.mission, diff: this.diff, max: MAX, players: this.players.map(pub) } }); }
   _team(t) { return this.players.reduce((n, p) => n + (p.team === t), 0); }
   _thr(c, k, n, ms) { const q = (c.th[k] ||= []), t = now(); while (q.length && t - q[0] > ms) q.shift(); if (q.length >= n) return true; q.push(t); return false; }
-  _join(c) { if (c.in) return this._sync(); if (this.players.length >= MAX) return this._err(c, 'この部屋は満員です(最大4人)。'); if (this.state !== 'lobby') return this._err(c, 'この部屋はすでに出撃中です。'); const used = new Set(this.players.map(p => p.name)); let nm = c.base; for (let i = 2; used.has(nm); i++) nm = [...c.base].slice(0, 9).join('') + `(${i})`; c.name = nm; c.ready = false; c.team = this.mode === 'pvp' && this._team(0) > this._team(1) ? 1 : 0; c.in = true; this.players.push(c); this._send(c, { t: 'joined', code: this.code }); this._sync(); }
+  _join(c) { if (c.in) return this._sync(); if (this.players.length >= MAX) return this._err(c, 'この部屋は満員です(最大4人)。'); const late = this.state === 'play' && this._adv(); if (this.state !== 'lobby' && !late) return this._err(c, 'この部屋はすでに出撃中です。'); const used = new Set(this.players.map(p => p.name)); let nm = c.base; for (let i = 2; used.has(nm); i++) nm = [...c.base].slice(0, 9).join('') + `(${i})`; c.name = nm; c.ready = false; c.team = this.mode === 'pvp' && this._team(0) > this._team(1) ? 1 : 0; c.in = true; this.players.push(c); this._send(c, { t: 'joined', code: this.code }); this._sync(); if (late) { c.ready = true; this._cast({ t: 'came', p: pub(c) }, c); this._send(c, this._go(true)); } }
+  _adv() { return this.mode === 'coop' && this.mission === 'roam'; } // 一緒に冒険: 途中参加できる
+  _go(late) { return { t: 'start', mode: this.mode, mission: this.mission, diff: this.diff, seed: new Uint32Array(rnd(4).buffer)[0] % 1e9, host: this.host.id, players: this.players.map(pub), goal: this.goal, time: TIME, late: !!late }; }
   _leave(c) { if (!c.in) return; c.in = false; this.players = this.players.filter(p => p !== c); this._send(c, { t: 'gone' }); if (c === this.host) return this.shutdown('ホストが部屋を閉じました。'); this._cast({ t: 'left', id: c.id, name: c.name }); if (this.mode === 'pvp' && this.state === 'play' && !(this._team(0) && this._team(1))) return this._finish(this._team(0) ? 0 : 1, '相手チームが全員退出しました。'); this._sync(); }
   _finish(win, why, d) { if (this.state !== 'play') return; clearInterval(this.timer); this.state = 'lobby'; for (const p of this.players) p.ready = false; this._cast({ t: 'over', win, score: this.score, why, d }); this._sync(); }
   _left() { return Math.max(0, Math.ceil((this.endAt - now()) / 1000)); }
@@ -61,8 +63,8 @@ const H = {
   cfg(c, m) { const k = m.cfg; if (!k || typeof k !== 'object' || Array.isArray(k)) return; const s = JSON.stringify(k); if (s.length > 4000 || s === c.cfgS) return; c.cfg = k; c.cfgS = s; if (c.in) this._sync(); },
   set(c, m) { if (c !== this.host || this.state !== 'lobby') return; if (typeof m.mission === 'string' && /^[a-z0-9_]{1,12}$/i.test(m.mission)) this.mission = m.mission; if (['easy', 'normal', 'hard'].includes(m.diff)) this.diff = m.diff; this._sync(); },
   start(c) {
-    if (!c.in || this.state !== 'lobby') return; if (c !== this.host) return this._err(c, '出撃できるのはホストだけです。'); if (this.players.some(p => p !== c && !p.ready)) return this._err(c, '全員の準備完了を待っています。'); if (this.mode === 'pvp' && !(this._team(0) && this._team(1))) return this._err(c, '両チームに1人以上必要です。');
-    this.state = 'play'; this.score = [0, 0]; for (const p of this.players) p.diedAt = -1e9; this._sync(); const goal = globalThis.TW_KILLS || KILLS; this.goal = goal; this._cast({ t: 'start', mode: this.mode, mission: this.mission, diff: this.diff, seed: new Uint32Array(rnd(4).buffer)[0] % 1e9, host: c.id, players: this.players.map(pub), goal, time: TIME });
+    if (!c.in || this.state !== 'lobby') return; if (c !== this.host) return this._err(c, '出撃できるのはホストだけです。'); if (!this._adv() && this.players.some(p => p !== c && !p.ready)) return this._err(c, '全員の準備完了を待っています。'); if (this.mode === 'pvp' && !(this._team(0) && this._team(1))) return this._err(c, '両チームに1人以上必要です。');
+    this.state = 'play'; this.score = [0, 0]; for (const p of this.players) p.diedAt = -1e9; this._sync(); const goal = globalThis.TW_KILLS || KILLS; this.goal = goal; this._cast(this._go());
     if (this.mode === 'pvp') { this.endAt = now() + TIME * 1000; let last = 0; clearInterval(this.timer); this.timer = setInterval(() => { const l = this._left(), [a, b] = this.score; if (l <= 0) return this._finish(a === b ? -1 : a > b ? 0 : 1, '制限時間終了'); if (l % 5 === 0 && l !== last) { last = l; this._cast({ t: 'score', score: this.score, left: l }); } }, 500); }
   },
   s(c, m) { if (c.in && this.state === 'play') this._cast({ t: 's', f: c.id, d: m.d }, c, true); },

@@ -8,10 +8,11 @@ import { MechRig, VehRig, EMPIRE, EMPIRE_AIR, EMPIRE_HEAVY, EMPIRE_ACE } from '.
 import { makeUnit, removeUnit, spawnEnemy, spawnBoss, setForm, breakPart, restorePart, breakWeak, apply, kill, wstate, center, topY, PARTS_HP } from './units.js';
 import { Combat, unitById } from './combat.js';
 import { mech, mkMech, stats, rigCfg } from './save.js';
+import { dropAt, removeDrop, zoneOf, wayTo } from './mission.js';
 import { openRoom, enterRoom, newCode, QUICK, supported } from './p2p.js';
 
 export const PID = 1e6;                         // プレイヤー機のユニットid = PID + 接続番号(main.js と共通)
-const PROTO = 1, CONNECT_MS = 3000, DEAD_MS = 9000, PING_MS = 2000;
+const PROTO = 2, CONNECT_MS = 3000, DEAD_MS = 9000, PING_MS = 2000;
 const STATE_MS = 1000 / 15, IDLE_MS = 330, WORLD_MS = 100, KEY_MS = 3000, FLUSH_MS = 33;
 const DELAY = 120, EXTRAP = 250, WARP = 250;    // 補間の遅延 / 外挿の上限(ms) / これ以上の移動は瞬間移動扱い(m)
 const HIT_MAX = 4000, HIT_POOL = 12000, HIT_RATE = 4000, HIT_RANGE = 3200; // hit検証: 1発 / 瞬間 / 毎秒 / 距離
@@ -102,6 +103,20 @@ export class RemoteMission {
   }
 }
 
+// 「一緒に冒険」の参加者側。目標・敵・出来事はホストから届き、地域名・目的地・仲間の位置・保存は自分で処理する
+export const ADV = { name: '一緒に冒険', kind: 'roam' };
+class RemoteRoam extends RemoteMission {
+  constructor(net) { super(ADV); this.net = net; this.free = true; this.zt = 0; this.sv = 60; this.box = null; this.txt = ''; }
+  start() { G.level = clamp(G.save.done.length + 1, 1, 12); G.hud.banner('一緒に冒険', 'ADVENTURE', 'mission'); }
+  sync(m) { super.sync(m); this.txt = this.objs[0] ? this.objs[0].text : ''; if (fin(m.td) && Math.abs(m.td - G.tod) > .02) G.tod = clamp(m.td, 0, 1); }
+  update(dt) {
+    super.update(dt); const p = G.player; if (!p) return; this.zt -= dt; this.sv -= dt; if (this.sv <= 0) { this.sv = 60; G.game.save('auto'); } if (this.zt <= 0) { this.zt = 1; const z = zoneOf(p); if (this.zone && z !== this.zone) G.hud.notice(z, 'info'); this.zone = z; if (this.objs[0] && this.txt.startsWith('自由探索中')) this.objs[0].text = `自由探索中 — ${z}`; }
+    // ホストの出した補給ポッドを、こちらの画面にも置く
+    const c = this.marks.find(k => k.type === 'crate'); if (!c) { if (this.box) { if (!this.box.taken) removeDrop(this.box); this.box = null; } } else if (!this.box || Math.hypot(wrap(this.box.x - c.x), wrap(this.box.z - c.z)) > 60) { if (this.box && !this.box.taken) removeDrop(this.box); this.box = dropAt(c.x, c.z, 'supply'); }
+    if (this.net.info && this.net.info.late && !this.met) { const h = this.net.peers.get(this.net.info.host); if (h && h.u && !h.u.dead) { this.met = true; G.game.meet(h.u, true); } } wayTo(this.marks, p);
+  }
+}
+
 // ---------------------------------------------------------------- 本体
 const COLS = [EMPIRE, EMPIRE_AIR, EMPIRE_HEAVY, EMPIRE_ACE], SHIELD = () => true;
 const NQ = 22, GROUPS = [[0, 3], [3, 4], [4, 6], [6, 9], [9, 11], [11, 13], [13, 15], [15, 17], [17, 22]], NG = GROUPS.length; // 差分送信の単位(ビット順)
@@ -114,6 +129,7 @@ export class Net {
   _error(m) { this.err = m; this._changed(); }
   get isHost() { return !!this.room && this.room.host === this.id; }
   get me() { return this.room ? this.room.players.find(p => p.id === this.id) || null : null; }
+  get adv() { return !!this.info && this.info.mode === 'coop' && this.info.mission === 'roam'; } // 一緒に冒険
   count() { return this.room ? this.room.players.length : 1; }
 
   // ---- かんたん接続(サーバー不要・P2P)。成否を boolean で返し、理由は err に入る ----
@@ -123,7 +139,7 @@ export class Net {
     try { ok = await f(seq); } catch (e) { err = e.message; } if (seq !== this.seq) return false; this.connecting = false; this.step = ''; if (!ok) { err = err || this.err || '接続できませんでした。'; this.disconnect(); this.err = err; } this._changed(); return ok;
   }
   async _adopt(ws, seq) { if (seq !== this.seq) { ws.close(); throw new Error('中断しました。'); } await this._shake(ws, 'p2p', 6000, seq); this.p2p = true; }
-  async _host(code, mode, priv, seq) { const ws = await openRoom(code, mode, priv); await this._adopt(ws, seq); return this.create(mode, priv); }
+  async _host(code, mode, priv, seq) { const ws = await openRoom(code, mode === 'roam' ? 'coop' : mode, priv); await this._adopt(ws, seq); const adv = mode === 'roam', ok = await this.create(adv ? 'coop' : mode, priv); if (ok && adv) this.setMission('roam', G.save ? G.save.diff : 'normal'); return ok; }
   async _enter(code, seq, ms) { const ws = await enterRoom(code, ms); await this._adopt(ws, seq); return this.join(code); }
   // 部屋を作る(招待コードの友だちだけが入れる)
   hostRoom(mode = 'coop') { return this._p2p(async seq => { this._step('部屋を準備しています…'); for (let i = 0; ; i++) try { return await this._host(newCode(), mode, true, seq); } catch (e) { if (e.code !== 'taken' || i > 3) throw e; } }); }
@@ -172,7 +188,7 @@ export class Net {
   team(v) { this.err = ''; this._send({ t: 'team', v: v ? 1 : 0 }); }
   setMission(id, diff) { this._send({ t: 'set', mission: id, diff }); }
   start() { this.err = ''; this.sendCfg(); this._send({ t: 'start' }); }
-  leave() { this._send({ t: 'leave' }); if (this.p2p) return this.disconnect(); const p = this.playing; this.room = null; this.playing = false; this._timer(); this._clear(p); this._changed(); this.list(); }
+  leave() { this.back = this.room && !this.isHost && this.p2p && this.room.mission === 'roam' ? this.room.code : ''; this._send({ t: 'leave' }); if (this.p2p) return this.disconnect(); const p = this.playing; this.room = null; this.playing = false; this._timer(); this._clear(p); this._changed(); this.list(); }
   chat(m) { this._send({ t: 'chat', m }); }
   sendCfg() { const m = myMech(); if (!m || !this.connected) return; const s = JSON.stringify(m); if (s === this.cfgS && this.cfgWs === this.ws) return; this.cfgS = s; this.cfgWs = this.ws; this._send({ t: 'cfg', cfg: m }); }
 
@@ -197,7 +213,7 @@ export class Net {
     if (!this.entered) { this.entered = true; this.tK = 0; if (!this.isHost && this.info.mode === 'coop') this._send({ t: 'e', to: 'host', d: { hi: 1 } }); }
     if (t - this.tS >= STATE_MS - 4) this._sendState(p, t);
     const coop = this.info.mode === 'coop'; for (const q of this.peers.values()) { q.tick(dt, coop && q.id === this.info.host ? DELAY + 25 : DELAY, t); this._events(q); this._drive(q, dt); }
-    if (coop) { if (this.isHost) this._lifeLine(); else this._puppets(dt); } if (t - this.tF >= FLUSH_MS || this.out.length > 40) this._flush(t); if (coop && this.isHost && t - this.tW >= WORLD_MS - 4) this._sendWorld(t);
+    if (coop) { if (this.isHost) { if (!this.adv) this._lifeLine(); } else this._puppets(dt); } if (t - this.tF >= FLUSH_MS || this.out.length > 40) this._flush(t); if (coop && this.isHost && t - this.tW >= WORLD_MS - 4) this._sendWorld(t);
   }
   dirty() { this.tS = 0; }
   shift() { } // 補間バッファは送信側と連続な座標で持ち、表示の直前に自機の近傍へ写すため、周回時のずらしは不要
@@ -207,7 +223,7 @@ export class Net {
     const o = this.sPrev; let same = !!o; for (let i = 1; same && i < a.length; i++) if (a[i] !== o[i]) same = false; if (same && t - this.tS < IDLE_MS) return; a[0] = int(t); this.sPrev = a; this.tS = t; this._send({ t: 's', d: a });
   }
   // main.js から: 撃墜された / 復活した
-  died(src) { this.tS = 0; if (!this.playing) return; if (this.info.mode === 'pvp') this._send({ t: 'died', by: src && src.id > PID ? src.id - PID : 0 }); else if (this.isHost) this._loseLife(this.name); }
+  died(src) { this.tS = 0; if (!this.playing) return; if (this.info.mode === 'pvp') this._send({ t: 'died', by: src && src.id > PID ? src.id - PID : 0 }); else if (this.isHost && !this.adv) this._loseLife(this.name); }
   respawned() { this.tS = 0; }
   end(win, d) { if (!this.playing || !this.isHost) return; this._flush(this.T); this._sendWorld(this.T, true); this._send({ t: 'end', win: !!win, d }); }
   // 協力の共有残機(3×人数)。ホストが数え、尽きたら作戦失敗。残数は目標欄の1行として全員に配られる
@@ -216,7 +232,9 @@ export class Net {
     G.hud.banner('作戦失敗', why, 'fail'); const n = this.info; G.later(3.5, () => { if (this.info === n) this.end(false, { why }); });
   }
   _lifeLine() { const m = G.mission; if (!m || !m.objs) return; const o = this.liveObj ||= { text: '', done: false, lives: true }; if (this.livesN !== this.lives) { this.livesN = this.lives; o.text = `共有残機  ${this.lives}`; } if (!m.objs.includes(o)) m.objs.push(o); m.lives = this.lives; }
-  remoteMission(def) { return this.rm = new RemoteMission(def); }
+  remoteMission(def) { return this.rm = def ? new RemoteMission(def) : new RemoteRoam(this); }
+  // ホストの探索で起きた通知・報酬を全員へ
+  share(f, a) { if (this.playing && this.isHost) this.out.push(['g', f, ...a]); }
 
   // ---- 戦闘イベント ----
   ev(e) {
@@ -249,11 +267,18 @@ export class Net {
     } else if (k === 'l') { // 斬撃は相手の機体に再現させる。敵の斬撃は、ここで自機への命中も判定される
       if (late || !mine(a[1])) return; const u = unitById(a[1]), w = u && u.weapons.find(w => w && w.d.kind === 'melee'); if (!u || u.dead) return; if (!w || !u.rig.isMech) { u.rig.slash = 1; return; } this.mute = true; try { Combat.slash(u, w, null); } finally { this.mute = false; }
     } else if (k === 'd') { if (host && fin(a[1])) this._die(a[1], a[5], !!a[6], a); }
+    else if (k === 'g' && host && this.adv) this._shared(a);
     else if (k === 'o' && host && (!late || a[1] && a[1].k === 'wp')) {
       const e = a[1], ok = v => fin(v) || typeof v === 'string' && v.length < 16 || typeof v === 'boolean' || Array.isArray(v) && v.length < 9 && v.every(fin); if (!e || typeof e.k !== 'string' || e.k === 'p' || e.k === 'die' || e.s !== undefined && !mine(e.s)) return; for (const f in e) if (!ok(e[f])) return;
       const need = { sw: ['x', 'y', 'z', 'r', 'v', 'dm'], sb: ['s', 'oy', 'oz', 'y0', 'y1', 'pi', 'tl', 'du', 'len', 'w', 'dm'], mk: ['x', 'z', 'r', 'dl', 'dm'] }[e.k]; if (need && need.some(f => !fin(e[f]))) return; Combat.run({ ...e }, true);
       if (e.k === 'sb') G.hud.notice('高エネルギー反応 — 射線から離れろ', 'warn'); else if (e.k === 'mk' && e.dl > 1 && now() - this.mkT > 3000) { this.mkT = now(); G.hud.notice('着弾予告 — 赤い円から離れろ', 'warn'); }
     }
+  }
+
+  _shared(a) {
+    const f = a[1], t = v => String(v ?? '').replace(/[<>&]/g, '').slice(0, 90);
+    if (f === 'gain') { if (G.save) G.save.cr += Math.round(num(a[2], 0, 60000)); G.audio.sfx('coin'); } else if (f === 'cap') { if (G.save && typeof a[2] === 'string' && /^[a-z0-9]{1,6}$/.test(a[2])) G.save.captured[a[2]] = Date.now(); G.game.save('auto'); }
+    else if (f === 'radio') { if (['mira', 'sos', 'doc', 'cmd', 'enemy'].includes(a[2])) G.hud.radio(a[2], t(a[3])); } else if (f === 'notice') G.hud.notice(t(a[2]), ['good', 'warn', 'info'].includes(a[3]) ? a[3] : 'info'); else if (f === 'banner') G.hud.banner(t(a[2]), t(a[3]), ['mission', 'boss', 'win', 'fail'].includes(a[4]) ? a[4] : 'mission');
   }
 
   // ---- 他プレイヤー機 ----
@@ -293,7 +318,7 @@ export class Net {
     if (o.k && u.rig.isMech) { const c = u.rig.cfg.colors, i = COLS.findIndex(p => p.every((x, j) => x === c[j])); o.c = i >= 0 ? i : c; } return o;
   }
   _mission(full) {
-    const m = G.mission; if (!m || !m.objs) return null; const k = (m.marks || []).slice(0, 24).map(a => a.u ? [1, a.u.id, Math.round((a.y - topY(a.u)) * 10) / 10, a.label, a.type] : [0, int(wrap(a.x)), int(a.y), a.label, a.type, int(wrap(a.z))]), o = { o: m.objs.map(x => [x.text, x.done ? 1 : 0, x.hide ? 1 : 0]), k, b: m.boss ? m.boss.id : 0, s: m.state, md: m.midDone ? 1 : 0, ph: m.phase || 0, lv: this.lives }, s = JSON.stringify(o); if (!full && s === this.mPrev) return null; this.mPrev = s; o.t = Math.round(m.time * 10) / 10; return o;
+    const m = G.mission; if (!m || !m.objs) return null; const k = (m.marks || []).filter(a => !a.own).slice(0, 24).map(a => a.u ? [1, a.u.id, Math.round((a.y - topY(a.u)) * 10) / 10, a.label, a.type] : [0, int(wrap(a.x)), int(a.y), a.label, a.type, int(wrap(a.z))]), o = { o: m.objs.map(x => [x.text, x.done ? 1 : 0, x.hide ? 1 : 0]), k, b: m.boss ? m.boss.id : 0, s: m.state, md: m.midDone ? 1 : 0, ph: m.phase || 0, lv: this.lives }, s = JSON.stringify(o); if (!full && s === this.mPrev) return null; this.mPrev = s; o.t = Math.round(m.time * 10) / 10; if (this.adv) o.td = Math.round(G.tod * 1000) / 1000; return o;
   }
 
   // ---- 参加者: 戦場の再現 ----
@@ -349,8 +374,10 @@ const R = {
   start(m) {
     this._clear(false); this.info = m; this.playing = true; this.score = [0, 0]; this.left = m.time; this.lives = m.players.length * 3; this.livesN = -1; for (const p of m.players) if (p.id !== this.id) this.peers.set(p.id, new Peer(p)); this._timer(); m.me = this.id; m.isHost = m.host === this.id; m.team = m.players.find(p => p.id === this.id)?.team || 0; try { G.game.netStart(m); } catch (e) { console.error(e); this.leave(); this._closed('出撃の準備に失敗しました。'); } this._changed();
   },
+  // 冒険の途中で仲間が加わった
+  came(m) { const p = m.p; if (!this.playing || !p || p.id === this.id || this.peers.has(p.id)) return; this.peers.set(p.id, new Peer(p)); this.tK = 0; G.audio.sfx('ok'); G.hud.notice(`${p.name} が冒険に加わりました`, 'good'); this._changed(); },
   s(m) {
-    const q = this.playing && this.peers.get(m.f), d = m.d; if (!q || !Array.isArray(d) || d.length < 24) return; for (let i = 0; i < 24; i++) if (!fin(d[i])) return; q.clock(d[0]); if (d[0] <= q.tr.last) return; d[14] = clamp(d[14] | 0, 0, 2); const o0 = q.s; q.s = d; if (this.info.mode === 'coop' && this.isHost && d[15] & F_DEAD && !(o0 && o0[15] & F_DEAD)) this._loseLife(q.name); q.tr.hold(d[0]); const o = q.tr.push(d[0]), b = q.tr.b;
+    const q = this.playing && this.peers.get(m.f), d = m.d; if (!q || !Array.isArray(d) || d.length < 24) return; for (let i = 0; i < 24; i++) if (!fin(d[i])) return; q.clock(d[0]); if (d[0] <= q.tr.last) return; d[14] = clamp(d[14] | 0, 0, 2); const o0 = q.s; q.s = d; if (this.info.mode === 'coop' && !this.adv && this.isHost && d[15] & F_DEAD && !(o0 && o0[15] & F_DEAD)) this._loseLife(q.name); q.tr.hold(d[0]); const o = q.tr.push(d[0]), b = q.tr.b;
     b[o + X] = d[1] / 50; b[o + Y] = d[2] / 50; b[o + Z] = d[3] / 50; for (let k = 0; k < 3; k++) { b[o + VX + k] = d[4 + k] / 10; b[o + YAW + k] = d[7 + k] / 1000; } b[o + SPD] = d[10] / 10; b[o + SID] = d[11] / 10; b[o + YR] = d[12] / 100; b[o + AIM] = d[13] / 100; b[o + TYW] = 0; b[o + FRM] = d[14]; b[o + FLG] = d[15]; q.tr.commit(o, false); if (o0 && q.u && d[17] + d[18] < o0[17] + o0[18] - 1) { q.u.rig.flash = .16; q.u.hitT = 0; }
   },
   w(m) { const q = this.playing && this.peers.get(this.info.host); if (q && this.info.mode === 'coop') this._onWorld(q, m.d); },

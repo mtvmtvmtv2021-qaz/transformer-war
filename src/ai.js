@@ -16,14 +16,14 @@ const turnTo = (u, yaw, k = 2.6) => { u.inp.turn = clamp(angDiff(u.yaw, yaw) * k
 const bearing = (u, x, z) => Math.atan2(x - u.pos.x, z - u.pos.z);
 export function aiUpdate(u, dt) {
   const a = u.ai, i = u.inp; if (!a || u.dead) return; if (u.boss) return bossUpdate(u, dt); a.t -= dt; a.stT -= dt; a.sideT -= dt; a.jumpT -= dt; a.fireT -= dt; a.formT -= dt; a.meleeT -= dt; a.evT -= dt; a.digT -= dt; a.artT -= dt; u.hitT += dt;
-  if (a.t <= 0) { a.t = 1 / G.q.aiHz * rand(.8, 1.3) * (u.cd_ > 700 ? 2.5 : 1); think(u, a); } if (u.isStatic) { aimFire(u, a, dt); return; } i.boost = false; u.crouch = 0;
+  if (a.t <= 0) { a.t = 1 / G.q.aiHz * rand(.8, 1.3) * (u.cd_ > 700 && !(G.net && G.net.playing) ? 2.5 : 1); think(u, a); } if (u.isStatic) { aimFire(u, a, dt); return; } i.boost = false; u.crouch = 0;
   if (u.dropping) { i.fwd = i.strafe = i.turn = i.vert = 0; } else if (u.team === 0) ally(u, a, dt); else if (!u.tgt) idle(u, a, dt); else (T[u.kind] || T.mech)(u, a, dt, u.tgt); separate(u); drive(u, dt); if (u.tgt && !u.dropping) aimFire(u, a, dt);
 }
 function think(u, a) {
   const was = u.tgt; u.tgt = target(u); if (u.tgt && u.team === 1 && !a.alert) { a.alert = true; a.reactT = .7; alertSquad(u); } if (!u.tgt && was) a.alert = a.hold ? a.alert : false; if (u.tgt) a.los = u.form === 0 || G.world.los(_p.copy(u.pos).setY(topY(u)), center(u.tgt, _t)); if (u.hitT < .5 && u.team === 1 && !a.alert) { a.alert = true; alertSquad(u); }
   if (u.team !== 1) { a.token = true; return; } if (u.isStatic) { a.token = true; return; }
   // 同時に攻撃できる敵数を制限(攻撃役と、回り込み・援護役に分かれる)
-  for (const e of attackers) if (e.dead || e.gone || !e.tgt) attackers.delete(e); if (attackers.has(u) && !a.wu && chance(.035)) attackers.delete(u); if (!attackers.has(u) && u.tgt && attackers.size < G.diff.tokens + (u.kind === 'fighter' ? 1 : 0)) attackers.add(u); a.token = attackers.has(u);
+  for (const e of attackers) if (e.dead || e.gone || !e.tgt) attackers.delete(e); if (attackers.has(u) && !a.wu && chance(.035)) attackers.delete(u); if (!attackers.has(u) && u.tgt && attackers.size < G.diff.tokens * (G.net && G.net.playing && G.net.adv ? Math.min(3, G.net.count()) : 1) + (u.kind === 'fighter' ? 1 : 0)) attackers.add(u); a.token = attackers.has(u);
   // 編隊/挟撃の割り当て: 同じ兵種の中での番号
   let n = 0, me = 0, lead = null; for (const e of G.units) { if (e.team !== 1 || e.dead || e.kind !== u.kind || !e.ai || dist2(e.pos, u.pos) > 900) continue; if (e === u) me = n; if (!lead) lead = e; n++; } a.fi = me; a.fn = n; a.lead = lead === u ? null : lead;
 }
