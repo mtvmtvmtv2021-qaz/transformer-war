@@ -19,7 +19,7 @@ const DIR = path.dirname(fileURLToPath(import.meta.url)), PAGE = path.join(DIR, 
 const num = (v, d) => (v !== undefined && v !== '' && Number.isFinite(+v) ? +v : d);
 const PORT_SET = process.env.PORT !== undefined && process.env.PORT !== '', OPEN = process.argv.includes('--open');
 let port = num(process.env.PORT, 8080);
-const PROTO = 2, MAX_PLAYERS = 4, MAX_TEAM = 2, MAX_CLIENTS = 400, MAX_ROOMS = 200;
+const PROTO = 3, MAX_PLAYERS = 4, MAX_TEAM = 2, MAX_CLIENTS = 400, MAX_ROOMS = 200;
 const MAX_MSG = 64 * 1024, MAX_FRAGS = 256, MAX_SAVE = 512 * 1024, MAX_SAVE_FILES = 5000;
 const PVP_KILLS = num(process.env.PVP_KILLS, 10), PVP_TIME = num(process.env.PVP_TIME, 420), DEATH_GAP = 2000;
 // 1接続あたりの流量上限。通常プレイは毎秒60通・15KB程度なので十分な余裕がある
@@ -99,7 +99,8 @@ function join(c, r) {
   if (c.room) leave(c); c.ready = false; c.name = uniqueName(r, c.base); c.team = r.mode === 'pvp' && teamN(r, 0) > teamN(r, 1) ? 1 : 0; c.room = r; r.players.push(c);
   send(c, { t: 'joined', code: r.code }); sync(r);
 }
-const adv = r => r.mode === 'coop' && r.mission === 'roam'; // 一緒に冒険: 途中参加できる
+const ROAM = /^roam(_[a-z]{1,7})?$/;
+const adv = r => r.mode === 'coop' && ROAM.test(r.mission); // 一緒に冒険: 途中参加できる
 const startMsg = (r, late) => ({ t: 'start', mode: r.mode, mission: r.mission, diff: r.diff, seed: crypto.randomInt(1e9), host: r.host.id, players: r.players.map(pub), goal: PVP_KILLS, time: PVP_TIME, late: !!late });
 function leave(c) {
   const r = c.room; if (!r) return; c.room = null; r.players = r.players.filter(p => p !== c); send(c, { t: 'gone' });
@@ -119,6 +120,8 @@ const throttle = (c, k, n, ms) => { const q = (c.th[k] ||= []), t = now(); while
 
 // 受信メッセージの処理。送信者IDは必ずサーバーが付与する
 const H = {
+  // 冒険中の惑星移動: 全員に新しい行き先での開始を配り直す
+  travel(c, m) { const r = c.room; if (!r || r.host !== c || r.state !== 'play' || !adv(r) || !ROAM.test(String(m.mission)) || throttle(c, 'travel', 3, 10000)) return; r.mission = String(m.mission); sync(r); cast(r, startMsg(r)); },
   hello(c, m) { if (m.v !== undefined && m.v !== PROTO) return err(c, 'ゲームとサーバーのバージョンが違います。ページを再読み込みしてください。'); c.base = clean(m.name, 12) || 'PILOT'; if (!c.room) c.name = c.base; send(c, { t: 'welcome', id: c.id, v: PROTO }); },
   list(c) { const a = []; for (const r of rooms.values()) if (!r.priv && (r.state === 'lobby' || adv(r)) && r.players.length < MAX_PLAYERS && a.push({ code: r.code, mode: r.mode, n: r.players.length, max: MAX_PLAYERS, host: r.host.name, mission: r.mission, diff: r.diff }) >= 30) break; send(c, { t: 'list', rooms: a }); },
   create(c, m) {
